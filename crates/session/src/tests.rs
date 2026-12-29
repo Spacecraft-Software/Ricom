@@ -126,6 +126,9 @@ fn check_keys_strict() {
     // reset takes no params
     assert!(check_keys("reset", &p(&[("x", "1")])).is_err());
     assert!(check_keys("reset", &p(&[])).is_ok());
+    // a number must be finite and in range
+    assert!(check_keys("slide", &p(&[("dx", "1e30")])).unwrap_err().contains("dx"));
+    assert!(check_keys("spin", &p(&[("duration", "NaN")])).is_err());
     // slide moves by an edge *or* dx/dy: both at once is rejected, either alone is fine.
     assert!(check_keys("slide", &p(&[("edge", "top-left"), ("dx", "5")])).is_err());
     assert!(check_keys("slide", &p(&[("edge", "top-left"), ("duration", "0.5")])).is_ok());
@@ -363,4 +366,12 @@ fn lift_closing_raises_a_going_window_over_late_coverers_only() {
     let mut items = [(1, r(0)), (2, r(0)), (3, r(0))];
     lift_closing(&mut items, &HashMap::from([(1, HashSet::from([2])), (2, HashSet::new())]), |&it| it);
     assert_eq!(items.map(|(w, _)| w), [3, 1, 2]);
+}
+
+#[test]
+fn px_rounds_and_stays_addable() {
+    assert_eq!((px(1.5), px(-1.4), px(f64::NAN)), (2, -1, 0));
+    let far = px(f64::INFINITY);
+    assert_eq!((far, px(-1e300)), (1_000_000, -1_000_000));
+    assert!(far.checked_mul(100).is_some());
 }

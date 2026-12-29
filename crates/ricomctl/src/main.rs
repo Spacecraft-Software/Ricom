@@ -115,6 +115,9 @@ impl Cli {
 
 /// Parse the subcommand tokens into a `proto::Command`.
 fn parse_command(args: &[String]) -> Result<Command, Exit> {
+    if let Some(bad) = args.iter().find(|s| s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))) {
+        return Err(Exit::Usage(format!("control character in argument {bad:?}\n")));
+    }
     let mut a = args.iter().map(String::as_str);
     let cmd = a
         .next()
@@ -157,11 +160,7 @@ fn parse_command(args: &[String]) -> Result<Command, Exit> {
         "notify" => {
             let text = a.next().ok_or_else(|| Exit::Usage("notify needs <text>\n".into()))?;
             let timeout_ms = match a.next() {
-                Some(s) => Some(
-                    s.parse::<f64>()
-                        .map(|secs| (secs * 1000.0) as u32)
-                        .map_err(|_| Exit::Usage(format!("invalid timeout '{s}' (seconds)\n")))?,
-                ),
+                Some(s) => Some(parse_timeout_ms(s)?),
                 None => None,
             };
             Command::Notify { text: text.to_string(), timeout_ms }
@@ -179,6 +178,7 @@ fn parse_command(args: &[String]) -> Result<Command, Exit> {
                 let (k, v) = tok
                     .split_once('=')
                     .ok_or_else(|| Exit::Usage(format!("animate params must be key=value, got '{tok}'\n")))?;
+                proto::check_param(k, v).map_err(|e| Exit::Usage(format!("{e}\n")))?;
                 params.push((k.to_string(), v.to_string()));
             }
             Command::Animate { win: parse_win(w)?, effect: fx.to_string(), params }
@@ -194,6 +194,7 @@ fn parse_command(args: &[String]) -> Result<Command, Exit> {
                 let (k, v) = tok
                     .split_once('=')
                     .ok_or_else(|| Exit::Usage(format!("set params must be key=value, got '{tok}'\n")))?;
+                proto::check_param(k, v).map_err(|e| Exit::Usage(format!("{e}\n")))?;
                 params.push((k.to_string(), v.to_string()));
             }
             Command::SetAnim { category: cat.to_string(), effect: fx.to_string(), params }
@@ -207,9 +208,7 @@ fn parse_command(args: &[String]) -> Result<Command, Exit> {
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| p.to_string());
             let size = match a.next() {
-                Some(s) => Some(
-                    s.parse::<f32>().map_err(|_| Exit::Usage(format!("invalid size '{s}' (a number)\n")))?,
-                ),
+                Some(s) => Some(parse_font_size(s)?),
                 None => None,
             };
             Command::Font { path, size }
@@ -222,6 +221,24 @@ fn parse_command(args: &[String]) -> Result<Command, Exit> {
         return Err(Exit::Usage(format!("unexpected argument '{extra}'\n")));
     }
     Ok(out)
+}
+
+/// Parse a hold time in seconds into the whole milliseconds the protocol carries.
+fn parse_timeout_ms(s: &str) -> Result<u32, Exit> {
+    let max = f64::from(u32::MAX) / 1000.0;
+    match s.parse::<f64>() {
+        Ok(secs) if (0.0..=max).contains(&secs) => Ok((secs * 1000.0) as u32),
+        _ => Err(Exit::Usage(format!("invalid timeout '{s}' (want seconds, 0 to {max:.0})\n"))),
+    }
+}
+
+/// Parse a font size multiplier the compositor will accept.
+fn parse_font_size(s: &str) -> Result<f32, Exit> {
+    let (min, max) = (proto::FONT_SIZES.start(), proto::FONT_SIZES.end());
+    match s.parse::<f32>() {
+        Ok(size) if proto::FONT_SIZES.contains(&size) => Ok(size),
+        _ => Err(Exit::Usage(format!("invalid size '{s}' (want a number from {min} to {max})\n"))),
+    }
 }
 
 /// Parse an X window id as decimal or `0x…` hex.
@@ -357,11 +374,11 @@ fn print_windows(ws: &[proto::WinInfo]) {
         println!(
             "0x{:<10x} {:<20} {:^4} {:>5.2}  {:<14} {}",
             w.id,
-            trunc(&w.class, 20),
+            trunc(&printable(&w.class), 20),
             if w.mapped { "yes" } else { "no" },
             w.opacity,
             geom,
-            w.title, // full title — it's the last column, so no alignment concern
+            printable(&w.title), // full title — it's the last column, so no alignment concern
         );
     }
 }
@@ -410,6 +427,12 @@ fn fmt_effect(effect: &str, params: &[(String, String)]) -> String {
         let ps = params.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
         format!("{effect}  {ps}")
     }
+}
+
+/// Text another program chose (a title may come from a web page), safe to print: an
+/// escape sequence in it must not reach the terminal.
+fn printable(s: &str) -> String {
+    s.replace(char::is_control, "\u{fffd}")
 }
 
 /// Truncate to `n` chars with an ellipsis if longer.

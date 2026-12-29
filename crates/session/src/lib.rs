@@ -268,7 +268,7 @@ fn param_edge(params: &[(String, String)]) -> Result<Option<Edge>, String> {
     }
 }
 
-/// Reject any provided key not valid for `effect` (strict), so a typo like `amplitud=`
+/// Reject any provided key not valid for `effect`, and any number out of range (strict), so a typo like `amplitud=`
 /// is flagged instead of silently ignored — likewise `slide`'s `edge` alongside
 /// `dx`/`dy`. Valid keys come from the shared [`proto::effect_params`] schema — the one
 /// source used by `animate`, `set`, and help.
@@ -283,6 +283,9 @@ fn check_keys(effect: &str, params: &[(String, String)]) -> Result<(), String> {
             };
             return Err(format!("effect '{effect}' has no param '{k}' (valid: {list})"));
         }
+    }
+    for (k, v) in params {
+        proto::check_param(k, v)?;
     }
     // `slide` moves by an `edge` *or* by `dx`/`dy`: a translate with an edge ignores
     // dx/dy, so taking both would silently drop one.
@@ -315,6 +318,14 @@ fn resolve_offset(dx: f32, dy: f32, edge: Option<Edge>, rect: [f32; 4], screen: 
         Edge::BottomLeft => [left, bottom],
         Edge::BottomRight => [right, bottom],
     }
+}
+
+/// A screen coordinate or size computed in floating point, as whole pixels. Held to
+/// ±1,000,000, far off any screen, so that sums of a few of them cannot overflow; a
+/// config file can hold any number, NaN (→ 0) included.
+fn px(v: f64) -> i32 {
+    const LIMIT: f64 = 1_000_000.0;
+    v.round().clamp(-LIMIT, LIMIT) as i32
 }
 
 /// Shrink an outer rect `[x, y, w, h]` about its centre by `factor` — the
@@ -1566,6 +1577,12 @@ impl App {
     /// empty/unreadable/unparsable path disables on-screen text (the compositor keeps
     /// running) and returns an error so `ricomctl` reports it.
     fn set_font_cmd(&mut self, path: String, size: Option<f32>) -> proto::Reply {
+        if let Some(s) = size
+            && !proto::FONT_SIZES.contains(&s)
+        {
+            let (min, max) = (proto::FONT_SIZES.start(), proto::FONT_SIZES.end());
+            return proto::Reply::Error(format!("font size wants a number from {min} to {max}, got '{s}'"));
+        }
         let sz = size.unwrap_or(self.config.font.size);
         // Keep the in-memory config current so a later Reload/SIGHUP reverts to the file.
         self.config.font.path = path.clone();
@@ -2007,6 +2024,7 @@ impl App {
         let o = self.read_opacity(top);
         let d = self.anim_duration();
         self.windows.retarget_opacity(top, o, d);
+        self.update_redirection(); // a fullscreen window may have turned translucent, or opaque
         self.ensure_frame_timer();
         self.damage_full();
     }
@@ -2373,7 +2391,7 @@ impl App {
                     // vacated strip repaints (with prev∪curr this covers the trail).
                     let [tx, ty] = w.translate.current();
                     if tx != 0.0 || ty != 0.0 {
-                        let (tx, ty) = (tx.round() as i32, ty.round() as i32);
+                        let (tx, ty) = (px(tx.into()), px(ty.into()));
                         r = Rect::new(
                             r.x1.min(r.x1 + tx),
                             r.y1.min(r.y1 + ty),
@@ -2701,15 +2719,15 @@ impl App {
                 // Animated translate (slide/drop) offset, added to the on-screen
                 // position — CPU-side, so the blit needs no shader change.
                 let off = w.translate.current();
-                let (tx, ty) = (off[0].round() as i32, off[1].round() as i32);
+                let (tx, ty) = (px(off[0].into()), px(off[1].into()));
                 let (qx, qy, qw, qh) = if scaling {
                     let (cx, cy) = (w.x as f64 + ow as f64 / 2.0, w.y as f64 + oh as f64 / 2.0);
                     let (sw, sh) = (ow as f64 * fx, oh as f64 * fy);
                     (
-                        (cx - sw / 2.0).round() as i32 + tx,
-                        (cy - sh / 2.0).round() as i32 + ty,
-                        (sw.round() as i32).max(1), // keep a ≥1px seed line visible
-                        (sh.round() as i32).max(1),
+                        px(cx - sw / 2.0) + tx,
+                        px(cy - sh / 2.0) + ty,
+                        px(sw).max(1), // keep a ≥1px seed line visible
+                        px(sh).max(1),
                     )
                 } else {
                     (w.x as i32 + tx, w.y as i32 + ty, ow, oh)
@@ -2986,6 +3004,11 @@ impl App {
         // A window with an alpha channel may show what is below it (a screenshot
         // selector, say). Bypassed, its transparent parts would be black.
         if top.has_alpha {
+            return false;
+        }
+        // Likewise one that is translucent as a whole. Its target, not its current opacity:
+        // a fade-in must not hold off the bypass. Nor inactive-dim, which changes with focus.
+        if top.fade.target() < 1.0 {
             return false;
         }
         // A per-window rule can force this window to stay composited (no bypass).

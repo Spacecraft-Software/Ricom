@@ -149,6 +149,38 @@ pub fn effect_params(effect: &str) -> Option<&'static [(&'static str, &'static s
     })
 }
 
+/// Largest magnitude of a numeric effect parameter. Far beyond any use (a slide of
+/// 100,000 px, 27 hours), yet small enough that pixel arithmetic on it cannot overflow.
+const PARAM_MAX: f64 = 100_000.0;
+
+/// Largest `from` scale. It multiplies a window's size, so it is held tighter than
+/// [`PARAM_MAX`]; 1 is full size.
+const SCALE_MAX: f64 = 100.0;
+
+/// The font size multipliers the compositor accepts. Glyph bitmaps grow with its square,
+/// so an unbounded value could exhaust memory.
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 0.1..=20.0;
+
+/// Check one numeric effect parameter: a finite number within range. The words that
+/// `axis`, `easing` and `edge` take are checked where they are parsed. Shared by
+/// `ricomctl` (a usage error) and the compositor (which trusts no client).
+///
+/// # Errors
+/// A message for the user that names the parameter and what it accepts.
+pub fn check_param(key: &str, value: &str) -> Result<(), String> {
+    let (min, max) = match key {
+        "axis" | "easing" | "edge" => return Ok(()),
+        "from" => (0.0, SCALE_MAX),
+        "depth" => (0.0, 1.0),
+        _ => (-PARAM_MAX, PARAM_MAX),
+    };
+    // NaN and the infinities parse as numbers, but lie in no range.
+    match value.parse::<f64>() {
+        Ok(v) if (min..=max).contains(&v) => Ok(()),
+        _ => Err(format!("param '{key}' wants a number from {min} to {max}, got '{value}'")),
+    }
+}
+
 /// A one-line gloss + a 3-row ASCII filmstrip (`t=0 → ½ → 1`) for each motion effect —
 /// the same visual language as the README "Effects & animations" gallery, shown by
 /// `ricomctl effects`. Art rows are `\n`-separated with no leading indent (the client
