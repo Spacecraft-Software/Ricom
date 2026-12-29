@@ -647,7 +647,7 @@ impl LoadTracker {
             }
             LoadAvg {
                 fps: frames as f32 / n as f32,
-                render_ms: (frames > 0).then(|| render / frames as f32),
+                render_ms: (frames > 0).then_some(render / frames as f32),
             }
         })
     }
