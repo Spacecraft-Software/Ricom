@@ -36,6 +36,8 @@ reuse lint
 - The `gl_…` tests in `tests/x11.rs` also need `libEGL`, `libX11` and an EGL driver. On NixOS put
   the libraries on `LD_LIBRARY_PATH`, or pass `--skip gl_`. A software renderer is enough, but it
   cannot draw windows, so that part of the GL backend is tested only on real hardware.
+- `font_…` and `gl_backends_…` in `tests/x11.rs` need a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
+  Debian's `fonts-dejavu-core`.
 - CI uses the newest stable and nightly toolchains, so its clippy can be stricter than yours.
 
 ## Working in a fork
@@ -75,6 +77,10 @@ reuse lint
 - Whole-window opacity counts differently for each: *current* opacity below 1 means the window
   hides nothing; *target* opacity below 1 prevents the bypass. A window fading in to 1 may
   therefore be bypassed already.
+- The control socket serves protocol 10 (`proto::Request`, typed errors) and bare version 9
+  commands. Only add `Command` and `Reply` variants at the end, and never change what a version 9
+  request gets back: after an update, the running compositor is the old one until the next login.
+- A version 10 request puts nothing on the screen unless it sets `toast`.
 - Claim the compositor selection only with the server grabbed, and refuse if it has an owner.
 - The daemon trusts no client: check input in `proto` and apply the check on both ends.
 - Every public `GlBackend` method that uses GL calls `ensure_current` first.
@@ -88,7 +94,6 @@ Against The Steelbore Standard and the CLI Standard; ricom makes no conformance 
 
 - `ricomctl` has no `schema`, `describe`, `--format`, `--fields` or `--dry-run`; in `--json`
   mode errors go to stdout, and it ignores `AI_AGENT`.
-- The daemon logs to stdout, in color even when piped.
 - The GL backend ignores per-pixel transparency.
 - No numbered requirements (§20), Texinfo manual (§8) or `packaging/` (§5.5, due before a first
   release).

@@ -396,8 +396,12 @@ pub trait Backend {
     /// Swap in new render parameters (config reload).
     fn set_render_params(&mut self, render: RenderParams);
 
-    /// Load / replace the on-screen-text font (path + size multiplier).
-    fn set_font(&mut self, path: &str, size: f32);
+    /// Load / replace the on-screen-text font (path + size multiplier). An empty path turns
+    /// on-screen text off.
+    ///
+    /// # Errors
+    /// The file is not a usable font. The current font and size stay as they were.
+    fn set_font(&mut self, path: &str, size: f32) -> Result<()>;
 
     /// Whether a usable on-screen-text font is loaded.
     fn has_text(&self) -> bool;

@@ -25,7 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use glow::HasContext as _;
 use khronos_egl as egl;
 
@@ -1122,42 +1122,30 @@ impl GlBackend {
     }
 
     /// (Re)load the on-screen-text font from `path` (a `.ttf`) at global size
-    /// multiplier `size`. An empty, unreadable, or unparsable path **disables**
-    /// on-screen text (`self.text = None`) rather than erroring — the compositor
-    /// keeps running, just draws no HUD/OSD/notify text. Called at startup and on
-    /// config reload.
-    pub fn set_font(&mut self, path: &str, size: f32) {
-        if let Err(e) = self.ensure_current() {
-            tracing::warn!(path, "font not changed: {e}");
-            return;
-        }
-        self.font_size = if size > 0.0 { size } else { 1.0 };
+    /// multiplier `size`. An empty path **disables** on-screen text (`self.text = None`).
+    /// Called at startup, on config reload and by the control channel.
+    ///
+    /// # Errors
+    /// The file is unreadable or not a font, or the context cannot be made current. The
+    /// current font and size stay as they were.
+    pub fn set_font(&mut self, path: &str, size: f32) -> Result<()> {
+        self.ensure_current()?;
         let next = if path.is_empty() {
             tracing::info!("font path empty — on-screen text disabled");
             None
         } else {
-            match std::fs::read(path) {
-                Ok(bytes) => match text::TextRenderer::new(&self.gl, &bytes) {
-                    Ok(tr) => {
-                        tracing::info!(path, "on-screen text font loaded");
-                        Some(tr)
-                    }
-                    Err(e) => {
-                        tracing::warn!(path, "font parse failed: {e} — on-screen text disabled");
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(path, "font read failed: {e} — on-screen text disabled");
-                    None
-                }
-            }
+            let bytes = std::fs::read(path).with_context(|| format!("read font {path}"))?;
+            let tr = text::TextRenderer::new(&self.gl, &bytes).with_context(|| format!("load font {path}"))?;
+            tracing::info!(path, "on-screen text font loaded");
+            Some(tr)
         };
+        self.font_size = if size > 0.0 { size } else { 1.0 };
         // Free the previous font's GL objects before replacing (reload-safe).
         if let Some(old) = self.text.take() {
             old.destroy(&self.gl);
         }
         self.text = next;
+        Ok(())
     }
 
     /// Whether on-screen text is currently available (a usable font is loaded).
@@ -2016,7 +2004,7 @@ impl backend::Backend for GlBackend {
     fn set_render_params(&mut self, render: RenderParams) {
         GlBackend::set_render_params(self, render)
     }
-    fn set_font(&mut self, path: &str, size: f32) {
+    fn set_font(&mut self, path: &str, size: f32) -> Result<()> {
         GlBackend::set_font(self, path, size)
     }
     fn has_text(&self) -> bool {

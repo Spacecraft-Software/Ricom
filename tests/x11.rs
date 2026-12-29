@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use proto::{ErrorCode, Reply, Response, Status};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     AtomEnum, ColormapAlloc, ConnectionExt as _, CreateWindowAux, ImageFormat, PropMode, VisualClass, Window, WindowClass,
@@ -104,17 +105,24 @@ impl Server {
 
     /// As `spawn_ricom`, with the render backend named.
     fn spawn_ricom_with(&self, backend: &str, log: &str) -> Proc {
+        self.spawn_ricom_configured(&format!("backend = \"{backend}\""), log)
+    }
+
+    /// As `spawn_ricom`, with these lines of configuration. What it prints on stdout goes to
+    /// `log` with the extension `out`.
+    fn spawn_ricom_configured(&self, extra: &str, log: &str) -> Proc {
         // One file per process: rewriting a shared one can hand the first an empty config.
         let config = self.dir.join(log).with_extension("toml");
-        std::fs::write(&config, format!("backend = \"{backend}\"\nbackground = [0.0, 0.0, 0.5]\n")).expect("write config");
-        let out = File::create(self.dir.join(log)).expect("create log");
+        std::fs::write(&config, format!("background = [0.0, 0.0, 0.5]\n{extra}\n")).expect("write config");
+        let out = File::create(self.dir.join(log).with_extension("out")).expect("create output file");
+        let err = File::create(self.dir.join(log)).expect("create log");
         let child = Command::new(env!("CARGO_BIN_EXE_ricom"))
             .arg("--config")
             .arg(&config)
             .env("DISPLAY", &self.display)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("RUST_LOG", "info")
-            .stderr(out.try_clone().expect("share log"))
+            .stderr(err)
             .stdout(out)
             .spawn()
             .expect("start ricom");
@@ -185,6 +193,28 @@ impl Server {
         let mut reply = String::new();
         BufReader::new(socket).read_line(&mut reply).expect("read reply");
         reply
+    }
+
+    /// Run `command` (JSON) as a version 10 request, without an on-screen message.
+    fn control(&self, command: &str) -> Response {
+        let reply = self.request(&format!(r#"{{"v":10,"command":{command}}}"#));
+        proto::decode(reply.as_bytes()).unwrap_or_else(|e| panic!("{command}: {e}: {reply}"))
+    }
+
+    /// The code `command` is refused with.
+    fn refusal(&self, command: &str) -> ErrorCode {
+        match self.control(command) {
+            Response::Failed { error } => error.code,
+            done @ Response::Done(_) => panic!("{command} must fail: {done:?}"),
+        }
+    }
+
+    /// The state that `command` answers with.
+    fn status(&self, command: &str) -> Status {
+        match self.control(command) {
+            Response::Done(Reply::Status(status)) => status,
+            other => panic!("{command}: {other:?}"),
+        }
     }
 
     /// The color on the screen at `(x, y)`, as `0xRRGGBB`.
@@ -268,6 +298,158 @@ fn out_of_range_requests_are_refused() {
         assert!(reply.contains("wants a number"), "{request}: {reply}");
     }
     assert!(ricom.is_running());
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn refusals_carry_a_code() {
+    let s = Server::start("refusals");
+    let _ricom = s.spawn_ricom_configured("backend = \"xrender\"\n[osd]\nenabled = false", "ricom.log");
+    s.wait_for_log("ricom compositing");
+    let win = s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    let animate = |effect: &str, params: &str| format!(r#"{{"animate":{{"win":{win},"effect":"{effect}","params":[{params}]}}}}"#);
+    for (command, code) in [
+        (r#"{"inspect":{"win":1}}"#, ErrorCode::NotFound),
+        (r#"{"animate":{"win":1,"effect":"slide"}}"#, ErrorCode::NotFound),
+        (&animate("slide", r#"["dx","1e30"]"#), ErrorCode::InvalidArgument),
+        (&animate("dance", ""), ErrorCode::InvalidArgument),
+        // XRender has no shaders.
+        (&animate("spin", ""), ErrorCode::Unavailable),
+        (r#"{"set_anim":{"category":"focus","effect":"spin"}}"#, ErrorCode::Unavailable),
+        (r#"{"set_anim":{"category":"lunch","effect":"pop"}}"#, ErrorCode::InvalidArgument),
+        (r#"{"notify":{"text":"hi"}}"#, ErrorCode::Unavailable),
+        (r#""dance""#, ErrorCode::BadRequest),
+    ] {
+        assert_eq!(s.refusal(command), code, "{command}");
+    }
+    // Past the size limit it is not read to its end, but still answered in its own form.
+    let long = format!(r#"{{"notify":{{"text":"{}"}}}}"#, "x".repeat(66_000));
+    assert_eq!(s.refusal(&long), ErrorCode::BadRequest);
+    assert!(s.request(&long).starts_with("{\"error\":\"read: "));
+    // An older `ricomctl` still gets text.
+    assert_eq!(s.request(r#"{"inspect":{"win":1}}"#), "{\"error\":\"no such window 0x1\"}\n");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn reading_shows_nothing_on_screen_unless_asked() {
+    let s = Server::start("quiet-reads");
+    let _ricom = s.ricom();
+    let win = s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    let inspect = format!(r#"{{"inspect":{{"win":{win}}}}}"#);
+    for command in [r#""ping""#, r#""version""#, r#""list""#, &inspect, r#"{"fps":{"enable":true}}"#] {
+        assert!(matches!(s.control(command), Response::Done(_)), "{command}");
+        assert!(!s.status(r#""status""#).osd_visible, "{command} must not show a message");
+    }
+    // The same command shows one when asked to, and as a version 9 request.
+    s.request(r#"{"v":10,"toast":true,"command":"list"}"#);
+    assert!(s.status(r#""status""#).osd_visible, "a requested message must show");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn version_9_requests_and_notifications_show_on_screen() {
+    let s = Server::start("loud");
+    let _ricom = s.ricom();
+    s.request(r#"{"notify":{"text":"hi","timeout_ms":60000}}"#);
+    assert!(s.status(r#""status""#).osd_visible);
+    drop(_ricom);
+    let _ricom = s.ricom();
+    assert!(s.request(r#""ping""#).contains("control v10"));
+    assert!(s.status(r#""status""#).osd_visible);
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn fps_hud_can_be_set_repeatedly() {
+    let s = Server::start("fps");
+    let _ricom = s.ricom();
+    for on in [true, true, false, false] {
+        assert_eq!(s.status(&format!(r#"{{"fps":{{"enable":{on}}}}}"#)).fps_visible, on);
+    }
+    assert!(s.status(r#"{"fps":{}}"#).fps_visible, "without a state it flips");
+    assert_eq!(s.request(r#""fps_toggle""#), "\"ok\"\n");
+    assert!(!s.status(r#""status""#).fps_visible);
+}
+
+/// A usable font: `RICOM_TEST_FONT`, else where Debian's `fonts-dejavu-core` puts one.
+fn test_font() -> PathBuf {
+    let path = std::env::var_os("RICOM_TEST_FONT")
+        .map_or_else(|| "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(), PathBuf::from);
+    assert!(path.is_file(), "no font at {}: set RICOM_TEST_FONT to a .ttf file", path.display());
+    path
+}
+
+#[test]
+#[ignore = "needs Xvfb and a font"]
+fn font_that_cannot_be_used_keeps_the_current_one() {
+    let s = Server::start("font");
+    let mut ricom = s.ricom();
+    let font = |path: &std::path::Path, size: &str| format!(r#"{{"font":{{"path":{path:?},"size":{size}}}}}"#);
+    // Deleted once loaded, so keeping it cannot mean reading it again.
+    let good = s.dir.join("good.ttf");
+    std::fs::copy(test_font(), &good).expect("copy the font");
+    assert!(matches!(s.control(&font(&good, "1.5")), Response::Done(Reply::Text(_))));
+
+    std::fs::remove_file(&good).expect("delete the font");
+    let garbage = s.dir.join("garbage.ttf");
+    std::fs::write(&garbage, "not a font").expect("write garbage");
+    // Reading it to its end would never finish.
+    let device = PathBuf::from("/dev/zero");
+    for (path, code) in [
+        (s.dir.join("missing.ttf"), ErrorCode::NotFound),
+        (garbage, ErrorCode::InvalidArgument),
+        (s.dir.clone(), ErrorCode::InvalidArgument),
+        (device, ErrorCode::InvalidArgument),
+    ] {
+        assert_eq!(s.refusal(&font(&path, "3.0")), code, "{}", path.display());
+        let now = s.status(r#""status""#);
+        assert!(now.font_loaded, "text must still work after {}", path.display());
+        assert_eq!((now.font_path.as_str(), now.font_size), (good.to_str().expect("UTF-8 path"), 1.5));
+    }
+    assert!(ricom.is_running());
+
+    s.control(&font("".as_ref(), "null"));
+    assert!(!s.status(r#""status""#).font_loaded, "an empty path turns text off");
+}
+
+#[test]
+#[ignore = "needs Xvfb and a font"]
+fn font_change_redraws_text_already_on_screen() {
+    let s = Server::start("font-redraw");
+    let _ricom = s.ricom();
+    let screen = || {
+        let (w, h) = SCREEN;
+        s.conn.get_image(ImageFormat::Z_PIXMAP, s.root, 0, 0, w, h, u32::MAX).expect("send").reply().expect("image").data
+    };
+    let font = |size: &str| format!(r#"{{"font":{{"path":{:?},"size":{size}}}}}"#, test_font());
+    let blank = screen();
+    s.control(&font("1.0"));
+    s.control(r#"{"fps":{"enable":true}}"#);
+    std::thread::sleep(SETTLE);
+    let small = screen();
+    assert!(small != blank, "the HUD must show");
+    std::thread::sleep(SETTLE);
+    assert!(screen() == small, "nothing else may redraw the idle screen");
+
+    // No message is shown and nothing else changes, so the command itself must redraw.
+    s.control(&font("2.0"));
+    let deadline = Instant::now() + TIMEOUT;
+    while screen() == small {
+        assert!(Instant::now() < deadline, "the HUD still shows the old font");
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn logs_go_to_stderr_without_color() {
+    let s = Server::start("logs");
+    let _ricom = s.ricom();
+    assert_eq!(s.log("ricom.out"), "");
+    assert!(!s.log("ricom.log").contains('\u{1b}'), "{}", s.log("ricom.log"));
 }
 
 #[test]
@@ -371,7 +553,7 @@ fn gl_display_is_x11_whatever_egl_platform_says() {
 const CHILD: &str = "RICOM_TEST_CHILD";
 
 #[test]
-#[ignore = "needs Xvfb and EGL"]
+#[ignore = "needs Xvfb, EGL and a font"]
 fn gl_backends_can_share_a_thread() {
     // The backend finds its server through `$DISPLAY`, which cannot be set safely in a process
     // that runs tests on several threads. So run this same test again in a process of its own.
@@ -422,12 +604,19 @@ fn two_gl_backends() {
         }
     };
 
-    let first = open(windows[0]);
+    let mut first = open(windows[0]);
     let second = open(windows[1]);
     first.clear_present(1.0, 0.0, 0.0, 1.0).expect("draw with the first");
     second.clear_present(0.0, 1.0, 0.0, 1.0).expect("draw with the second");
     shows(windows[0], RED);
     shows(windows[1], GREEN);
+
+    let font = test_font();
+    first.set_font(font.to_str().expect("UTF-8 path"), 1.0).expect("load a font");
+    first.set_font("/dev/null", 1.0).expect_err("an empty file is no font");
+    assert!(first.has_text(), "the current font must stay");
+    first.set_font("", 1.0).expect("turn text off");
+    assert!(!first.has_text());
 
     drop(second);
     first.clear_present(0.0, 1.0, 0.0, 1.0).expect("draw after another backend is gone");

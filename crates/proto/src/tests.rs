@@ -40,6 +40,8 @@ fn command_roundtrip() {
     roundtrip_cmd(Command::FpsAutoMove { enable: Some(true) });
     roundtrip_cmd(Command::FpsAutoMove { enable: Some(false) });
     roundtrip_cmd(Command::FpsAutoMove { enable: None });
+    roundtrip_cmd(Command::Status);
+    roundtrip_cmd(Command::Fps { enable: Some(true) });
 }
 
 #[test]
@@ -138,4 +140,50 @@ fn check_param_wants_finite_numbers_in_range() {
         let err = check_param(key, value).unwrap_err();
         assert!(err.contains(key), "{err}");
     }
+}
+
+#[test]
+fn bare_command_is_served_as_version_9() {
+    let (form, request) = decode_request(b"{\"inspect\":{\"win\":7}}\n");
+    assert_eq!(form, Form::V9);
+    assert_eq!(request, Ok(Request { v: 9, toast: true, command: Command::Inspect { win: 7 } }));
+    // Errors stay plain text, which is all an older client can decode.
+    let failed = form.encode(Err(Failure::new(ErrorCode::NotFound, "gone")));
+    assert_eq!(decode::<Reply>(&failed).unwrap(), Reply::Error("gone".into()));
+    assert_eq!(form.encode(Ok(Reply::Ok)), encode(&Reply::Ok));
+}
+
+#[test]
+fn version_10_request_is_quiet_and_gets_typed_errors() {
+    let (form, request) = decode_request(b"{\"v\":10,\"command\":\"status\"}");
+    assert_eq!(form, Form::V10);
+    assert_eq!(request, Ok(Request { v: 10, toast: false, command: Command::Status }));
+    let failure = Failure::new(ErrorCode::NotFound, "gone");
+    let line = form.encode(Err(failure.clone()));
+    assert_eq!(line, b"{\"error\":{\"code\":\"not_found\",\"message\":\"gone\"}}\n");
+    assert_eq!(decode::<Response>(&line).unwrap(), Response::Failed { error: failure });
+}
+
+#[test]
+fn unusable_requests_are_refused_in_the_form_they_came_in() {
+    for (line, form, code) in [
+        (r#"{"v":11,"command":"ping"}"#, Form::V10, ErrorCode::UnsupportedVersion),
+        (r#"{"v":9,"command":"ping"}"#, Form::V10, ErrorCode::UnsupportedVersion),
+        (r#"{"v":10,"command":"dance"}"#, Form::V10, ErrorCode::BadRequest),
+        (r#"{"v":10}"#, Form::V10, ErrorCode::BadRequest),
+        (r#""dance""#, Form::V9, ErrorCode::BadRequest),
+        ("", Form::V9, ErrorCode::BadRequest),
+    ] {
+        let (got, request) = decode_request(line.as_bytes());
+        assert_eq!((got, request.unwrap_err().code), (form, code), "{line}");
+    }
+}
+
+#[test]
+fn response_tells_an_older_compositor_and_a_newer_code_apart() {
+    // What a version 9 compositor answers to a version 10 request.
+    let old = decode::<Response>(br#"{"error":"bad request: unknown variant `v`"}"#).unwrap();
+    assert!(matches!(old, Response::Done(Reply::Error(_))));
+    let newer = decode::<Response>(br#"{"error":{"code":"on_fire","message":"hot"}}"#).unwrap();
+    assert_eq!(newer, Response::Failed { error: Failure::new(ErrorCode::Internal, "hot") });
 }

@@ -296,6 +296,7 @@ pub struct Font {
     pub path: String,
     /// Global size multiplier for all on-screen text, applied on top of the
     /// automatic screen-height scaling and the per-surface (`[osd]`/`[fps]`) `scale`.
+    #[serde(deserialize_with = "finite")]
     pub size: f32,
     /// All-around text outline width in px (at 1080p; scales with the surface). `0.0`
     /// = no outline. Lets text read over any backdrop without a background box; each
@@ -865,6 +866,12 @@ impl Default for Config {
             rules: Vec::new(),
         }
     }
+}
+
+/// Read a number, refusing the `nan` and `inf` that TOML allows.
+fn finite<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f32, D::Error> {
+    let v = f32::deserialize(d)?;
+    if v.is_finite() { Ok(v) } else { Err(serde::de::Error::custom(format!("want a finite number, got {v}"))) }
 }
 
 impl Default for Font {

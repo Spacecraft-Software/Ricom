@@ -1,5 +1,7 @@
 //! ricom: an X11 compositor (Rust rewrite of picom). P0: bring-up + event log.
 
+use std::io::IsTerminal;
+
 use anyhow::Result;
 use tracing_subscriber::EnvFilter;
 
@@ -94,7 +96,9 @@ fn main() -> Result<()> {
 
     // `RUST_LOG=debug ricom` to raise verbosity; defaults to info.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Not on stdout, which `--print-config` and `--gl-check` use for their answer.
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(color).init();
 
     // `ricom --gl-check` runs a headless EGL/GL smoke test and exits (no compositor).
     if args.iter().any(|a| a == "--gl-check") {

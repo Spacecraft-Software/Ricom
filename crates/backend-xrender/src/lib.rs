@@ -1048,7 +1048,13 @@ impl backend::Backend for XrenderBackend {
         self.render = render;
     }
 
-    fn set_font(&mut self, path: &str, size: f32) {
+    fn set_font(&mut self, path: &str, size: f32) -> Result<()> {
+        let loaded = if path.is_empty() {
+            None
+        } else {
+            let bytes = std::fs::read(path).with_context(|| format!("read font {path}"))?;
+            Some(text::TextFont::from_bytes(&bytes).with_context(|| format!("load font {path}"))?)
+        };
         self.font_scale.set(if size > 0.0 { size } else { 1.0 });
         // Free the old glyph masks (size/font-specific) + reset the cache on any font change.
         for g in self.glyph_cache.borrow().values().flatten() {
@@ -1056,27 +1062,11 @@ impl backend::Backend for XrenderBackend {
             let _ = self.conn.free_pixmap(g.pixmap);
         }
         self.glyph_cache.borrow_mut().clear();
-        let loaded = if path.is_empty() {
-            None
-        } else {
-            match std::fs::read(path) {
-                Ok(bytes) => match text::TextFont::from_bytes(&bytes) {
-                    Ok(f) => Some(f),
-                    Err(e) => {
-                        tracing::warn!("xrender: font parse failed ({path}): {e:#}");
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!("xrender: font read failed ({path}): {e}");
-                    None
-                }
-            }
-        };
         let enabled = loaded.is_some();
         *self.text_font.borrow_mut() = loaded;
         self.conn.flush().ok();
         tracing::info!(text = enabled, "xrender: font set");
+        Ok(())
     }
 
     fn has_text(&self) -> bool {

@@ -606,3 +606,12 @@ fn validate_warns_unknown_preset_and_bad_combo() {
     // The default config is clean.
     assert!(Config::default().validate().is_empty());
 }
+
+#[test]
+fn font_size_must_be_finite() {
+    for size in ["nan", "inf", "-inf", "1e300"] {
+        let e = toml::from_str::<Config>(&format!("[font]\nsize = {size}")).unwrap_err();
+        assert!(e.to_string().contains("finite"), "{size}: {e}");
+    }
+    assert_eq!(toml::from_str::<Config>("[font]\nsize = 2").unwrap().font.size, 2.0);
+}
