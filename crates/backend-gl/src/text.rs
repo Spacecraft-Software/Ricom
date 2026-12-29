@@ -207,6 +207,9 @@ impl TextRenderer {
             .map_err(|e| anyhow!("parse font: {e}"))?;
 
         let program = make_program(gl, BLIT_VS, GLYPH_FS)?;
+        // SAFETY: the caller has made the context current (crate docs). `UNPACK_ALIGNMENT` is 1
+        // and no unpack buffer is ever bound, so GL reads exactly `ATLAS_START * ATLAS_START`
+        // bytes, the length of `zeros`.
         let (atlas, u_screen, u_rect, u_uv, u_color, u_atlas, u_outline, u_ostep, u_odrop) = unsafe {
             let atlas = gl.create_texture().map_err(|e| anyhow!("text atlas texture: {e}"))?;
             gl.bind_texture(glow::TEXTURE_2D, Some(atlas));
@@ -251,6 +254,8 @@ impl TextRenderer {
     /// Delete this renderer's GL objects (program + atlas texture). Called when the
     /// font is swapped on reload so the old objects don't leak.
     pub fn destroy(self, gl: &glow::Context) {
+        // SAFETY: the context is current (crate docs), and `self` is consumed, so the names are
+        // not used again.
         unsafe {
             gl.delete_program(self.program);
             gl.delete_texture(self.atlas);
@@ -334,6 +339,9 @@ impl TextRenderer {
 
         let (ax, ay) = self.pack(gl, pw as i32, ph as i32)?;
         let (aw, ah) = (self.atlas_w.get() as f32, self.atlas_h.get() as f32);
+        // SAFETY: the context is current (crate docs). `UNPACK_ALIGNMENT` is 1 and no unpack
+        // buffer is ever bound, so GL reads exactly `pw * ph` bytes, the length of `buf`. A
+        // region outside the atlas is a GL error.
         unsafe {
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
@@ -389,6 +397,9 @@ impl TextRenderer {
             return false;
         }
         let (nw, nh) = ((aw * 2).min(ATLAS_MAX), (ah * 2).min(ATLAS_MAX));
+        // SAFETY: the context is current (crate docs). `UNPACK_ALIGNMENT` is 1 and no unpack
+        // buffer is ever bound, so GL reads exactly `nw * nh` bytes, the length of `zeros`; both
+        // are at most `ATLAS_MAX`, so the product fits an `i32`.
         unsafe {
             let zeros = vec![0u8; (nw * nh) as usize];
             gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
@@ -437,6 +448,8 @@ impl TextRenderer {
             Some((oc, opx)) if oc[3] > 0.0 && opx > 0.0 => (oc, opx.min(PAD as f32)),
             _ => ([0.0; 4], 0.0),
         };
+        // SAFETY: the context is current (crate docs), the program and atlas belong to `self`,
+        // and the caller has bound the unit-quad VAO, which holds the 4 vertices drawn.
         unsafe {
             gl.use_program(Some(self.program));
             gl.active_texture(glow::TEXTURE0);
