@@ -18,7 +18,7 @@ the **XRender** backend; the GL backend gets far less testing here.
 ## Commands
 
 ```sh
-./stamp                              # once per clone: writes build.info, which main.rs embeds
+./stamp                              # writes build.info, which main.rs embeds
 cargo build --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -27,6 +27,8 @@ cargo audit
 reuse lint
 ```
 
+- `./stamp` must run once before the first build. Run it again whenever `--version` has to name
+  the tree you are building: it records the commit and dirty state of the moment it runs.
 - Always pass `--workspace`: the root manifest is a package too, so a bare command skips
   `ricomctl` and the member crates' tests and still ends green.
 - `cargo test` and `cargo clippy` do not rebuild `target/debug/ricomctl`. Run
@@ -65,8 +67,11 @@ reuse lint
 
 - A broken X connection ends the event loop. Its socket stays readable, so carrying on spins.
 - `fail` records why the loop must end; `teardown` still runs, once.
-- A window with an alpha channel (`Win::has_alpha`), or an opacity below 1, never hides what is
-  below it and never triggers the fullscreen bypass.
+- A window with an alpha channel (`Win::has_alpha`) never hides what is below it and never
+  triggers the fullscreen bypass.
+- Whole-window opacity counts differently for each: *current* opacity below 1 means the window
+  hides nothing; *target* opacity below 1 prevents the bypass. A window fading in to 1 may
+  therefore be bypassed already.
 - Claim the compositor selection only with the server grabbed, and refuse if it has an owner.
 - The daemon trusts no client: check input in `proto` and apply the check on both ends.
 - Turn computed coordinates into integers with `px`, which bounds them. A config file can hold
