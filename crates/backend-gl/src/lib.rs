@@ -5,6 +5,23 @@
 //!   [`GlBackend::present_windows`] binds each window's X pixmap as a GL texture
 //!   (EGLImage) and blits it over the stack — the heart of compositing, driven
 //!   once per frame by `session::composite`.
+//!
+//! # Safety
+//!
+//! GL and EGL are C APIs, so nearly every call here is `unsafe`. The `SAFETY` comments rely on
+//! these rules:
+//!
+//! - **The context is current.** [`GlBackend::new`] makes its context current, and only `Drop`
+//!   releases it. The raw Xlib pointer makes [`GlBackend`] neither `Send` nor `Sync`, so it stays
+//!   on that thread. Private functions that take a `glow::Context` are called only from there.
+//! - **One context at a time.** On the thread of a live [`GlBackend`], do not create a second one
+//!   or call [`first_light`]: either replaces the current context. **Nothing enforces this.** It
+//!   holds because ricom makes one backend per process, and runs [`first_light`] on its own.
+//! - **GL checks its own arguments.** A bad name, size or enum is a GL error. What GL cannot check
+//!   is the memory behind a pointer, so the comments account for every slice and vertex range.
+//! - **A missing GL function panics** inside glow. It is never called through a null pointer.
+
+#![warn(clippy::undocumented_unsafe_blocks)] // CI turns warnings into errors
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -430,6 +447,9 @@ void main() {
 "#;
 
 fn load_glow(egl: &egl::DynamicInstance<egl::EGL1_5>) -> glow::Context {
+    // SAFETY: both callers have just made the context current on this thread, which glow needs
+    // because it reads `GL_VERSION` straight away. The pointers come from `eglGetProcAddress` for
+    // the names glow asks for; a null one makes glow panic when it is called, not jump to it.
     unsafe {
         glow::Context::from_loader_function(|name| match egl.get_proc_address(name) {
             Some(p) => p as *const c_void,
@@ -441,6 +461,8 @@ fn load_glow(egl: &egl::DynamicInstance<egl::EGL1_5>) -> glow::Context {
 /// Compile + link a vertex/fragment program. Requires a current GL context
 /// (caller invokes this from within the backend's context).
 fn make_program(gl: &glow::Context, vs: &str, fs: &str) -> Result<glow::NativeProgram> {
+    // SAFETY: the caller has made the context current (crate docs). Every name used here was
+    // created here, and glow passes the sources with their lengths.
     unsafe {
         let program = gl.create_program().map_err(|e| anyhow!("create_program: {e}"))?;
         let mut shaders = Vec::new();
@@ -471,15 +493,22 @@ pub fn first_light() -> Result<GlInfo> {
     let xlib = x11_dl::xlib::Xlib::open().map_err(|e| anyhow!("dlopen libX11: {e}"))?;
     // Must precede the first Xlib call: lets libX11 install its locks so Mesa's
     // driver threads don't trip the "Xlib is not thread-safe" stderr warning.
+    // SAFETY: `Xlib::open` resolved the symbol, and the function takes no arguments.
     if unsafe { (xlib.XInitThreads)() } == 0 {
         bail!("XInitThreads failed");
     }
+    // SAFETY: `Xlib::open` resolved the symbol. Null is a valid argument: it selects `$DISPLAY`.
     let xdisplay = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
     if xdisplay.is_null() {
         bail!("XOpenDisplay(NULL) failed (is DISPLAY set?)");
     }
+    // SAFETY: this loads the system's `libEGL.so.1` and trusts it to implement EGL, as any GL
+    // program must.
     let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
         .map_err(|e| anyhow!("load libEGL.so.1 (>=1.5): {e}"))?;
+    // SAFETY: `xdisplay` is the open Xlib display checked above, and is closed only after
+    // `eglTerminate`. EGL has to take it for an X11 display, which it does unless `EGL_PLATFORM`
+    // names another one.
     let display = unsafe { egl.get_display(xdisplay as egl::NativeDisplayType) }
         .ok_or_else(|| anyhow!("eglGetDisplay returned no display"))?;
     let (major, minor) = egl.initialize(display).map_err(|e| anyhow!("eglInitialize: {e:?}"))?;
@@ -506,6 +535,8 @@ pub fn first_light() -> Result<GlInfo> {
         .map_err(|e| anyhow!("eglMakeCurrent: {e:?}"))?;
 
     let gl = load_glow(&egl);
+    // SAFETY: the context was made current on this thread just above, and stays so for the whole
+    // block.
     let info = unsafe {
         let info = GlInfo {
             vendor: gl.get_parameter_string(glow::VENDOR),
@@ -527,6 +558,7 @@ pub fn first_light() -> Result<GlInfo> {
     let _ = egl.destroy_context(display, context);
     let _ = egl.destroy_surface(display, surface);
     let _ = egl.terminate(display);
+    // SAFETY: `xdisplay` is open, is closed only here, and its EGL display was terminated above.
     unsafe { (xlib.XCloseDisplay)(xdisplay) };
     Ok(info)
 }
@@ -685,15 +717,23 @@ impl GlBackend {
         let xlib = x11_dl::xlib::Xlib::open().map_err(|e| anyhow!("dlopen libX11: {e}"))?;
         // Must precede the first Xlib call: lets libX11 install its locks so Mesa's
         // driver threads don't trip the "Xlib is not thread-safe" stderr warning.
+        // SAFETY: `Xlib::open` resolved the symbol, and the function takes no arguments.
         if unsafe { (xlib.XInitThreads)() } == 0 {
             bail!("XInitThreads failed");
         }
+        // SAFETY: `Xlib::open` resolved the symbol. Null is a valid argument: it selects
+        // `$DISPLAY`.
         let xdisplay = unsafe { (xlib.XOpenDisplay)(std::ptr::null()) };
         if xdisplay.is_null() {
             bail!("XOpenDisplay(NULL) failed");
         }
+        // SAFETY: this loads the system's `libEGL.so.1` and trusts it to implement EGL, as any GL
+        // program must.
         let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
             .map_err(|e| anyhow!("load libEGL.so.1 (>=1.5): {e}"))?;
+        // SAFETY: `xdisplay` is the open Xlib display checked above, and `Drop` closes it only
+        // after `eglTerminate`. EGL has to take it for an X11 display, which it does unless
+        // `EGL_PLATFORM` names another one.
         let display = unsafe { egl.get_display(xdisplay as egl::NativeDisplayType) }
             .ok_or_else(|| anyhow!("eglGetDisplay returned no display"))?;
         let (major, minor) = egl.initialize(display).map_err(|e| anyhow!("eglInitialize: {e:?}"))?;
@@ -717,6 +757,9 @@ impl GlBackend {
             })
             .ok_or_else(|| anyhow!("no EGLConfig matching overlay visual 0x{visual_id:x}"))?;
 
+        // SAFETY: `display` is an X11 display and `window` an X window id, so both are of the
+        // same platform. A stale or wrong id is an X or EGL error, not a memory error: ids are
+        // never dereferenced.
         let surface = unsafe {
             egl.create_window_surface(display, config, (window as usize) as egl::NativeWindowType, None)
         }
@@ -735,6 +778,7 @@ impl GlBackend {
         tracing::info!(buffer_age = buffer_age_supported, "EGL surface ready");
 
         let gl = load_glow(&egl);
+        // SAFETY: the context was made current on this thread above.
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
 
         // glEGLImageTargetTexture2DOES (texture-from-EGLImage).
@@ -742,10 +786,17 @@ impl GlBackend {
             let f = egl
                 .get_proc_address("glEGLImageTargetTexture2DOES")
                 .ok_or_else(|| anyhow!("glEGLImageTargetTexture2DOES unavailable"))?;
+            // SAFETY: both types are pointers to `extern "system"` functions, so they have the
+            // same size, and the target type is the signature GL_OES_EGL_image gives this
+            // function. The pointer is not null, but EGL may return one for a function the driver
+            // lacks; the extension is not checked.
             unsafe { std::mem::transmute::<_, ImageTargetTexture2DOes>(f) }
         };
 
         // Blit program + unit-quad VAO.
+        // SAFETY: the context is current (crate docs), and all names used were created here.
+        // `verts` is 8 `f32`s, so its 32 bytes are initialized and outlive the slice; the
+        // attribute reads 4 vertices of 2 floats from them.
         let (program, vao, u_rect, u_screen, u_tex, u_opacity, u_corner) = unsafe {
             let program = make_program(&gl, BLIT_VS, BLIT_FS)?;
             let vao = gl.create_vertex_array().map_err(|e| anyhow!("vao: {e}"))?;
@@ -771,6 +822,9 @@ impl GlBackend {
 
         // Spin program: SPIN_VS + the shared BLIT_FS, its own unit-quad VAO.
         // Selected per-window when a spin angle is active (rotate about centre).
+        // SAFETY: the context is current (crate docs), and all names used were created here.
+        // `verts` is 8 `f32`s, so its 32 bytes are initialized and outlive the slice; the
+        // attribute reads 4 vertices of 2 floats from them.
         let (spin_program, spin_vao, sp_rect, sp_screen, sp_tex, sp_opacity, sp_corner, sp_angle) = unsafe {
             let program = make_program(&gl, SPIN_VS, BLIT_FS)?;
             let vao = gl.create_vertex_array().map_err(|e| anyhow!("spin vao: {e}"))?;
@@ -797,6 +851,8 @@ impl GlBackend {
 
         // Ripple program: BLIT_VS + RIPPLE_FS, reuses the blit unit-quad VAO (same
         // `a_pos` layout). Selected per-window when a radial ripple is active.
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (ripple_program, rp_rect, rp_screen, rp_tex, rp_opacity, rp_center, rp_amp, rp_wavelength, rp_phase, rp_r0) = unsafe {
             let program = make_program(&gl, BLIT_VS, RIPPLE_FS)?;
             (
@@ -815,6 +871,8 @@ impl GlBackend {
 
         // Wave program: BLIT_VS + WAVE_FS, reuses the blit unit-quad VAO. Selected
         // per-window when a traveling wave is active (per-pixel; replaces mesh wave).
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (wave_program, wv_rect, wv_screen, wv_tex, wv_opacity, wv_amp, wv_wavelength, wv_phase, wv_axis) = unsafe {
             let program = make_program(&gl, BLIT_VS, WAVE_FS)?;
             (
@@ -832,6 +890,8 @@ impl GlBackend {
 
         // Drain program: BLIT_VS + DRAIN_FS, reuses the blit unit-quad VAO. Selected
         // per-window while a whirlpool close is in progress (per-pixel; close driver).
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (drain_program, dr_rect, dr_screen, dr_tex, dr_opacity, dr_center, dr_progress, dr_turns, dr_seed, dr_turb) = unsafe {
             let program = make_program(&gl, BLIT_VS, DRAIN_FS)?;
             (
@@ -851,6 +911,10 @@ impl GlBackend {
         // Wobble mesh program + its VAO: a dynamic vertex VBO ([x,y,u,v] per
         // control point, re-uploaded per frame) and a static triangle-index EBO
         // (two triangles per grid cell). The EBO binding is captured in the VAO.
+        // SAFETY: the context is current (crate docs), and all names used were created here. The
+        // byte slice covers exactly the elements of `idx`, which have no padding and outlive it.
+        // The attributes stay inside the buffer's `MESH_N * MESH_N` vertices of 4 floats, and the
+        // largest index is `MESH_N * MESH_N - 1`.
         let (mesh_program, mesh_vao, mesh_vbo, mesh_index_count, m_screen, m_tex, m_opacity) = unsafe {
             let program = make_program(&gl, MESH_VS, MESH_FS)?;
             let vao = gl.create_vertex_array().map_err(|e| anyhow!("mesh vao: {e}"))?;
@@ -894,6 +958,8 @@ impl GlBackend {
         };
 
         // Shadow program: same vertex shader (unit quad -> u_rect), shadow FS.
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (shadow_program, s_rect, s_screen, s_inner, s_shadow, s_corner) = unsafe {
             let sp = make_program(&gl, BLIT_VS, SHADOW_FS)?;
             (
@@ -908,6 +974,8 @@ impl GlBackend {
 
         // Blur programs: dual-Kawase down/up (share BLUR_VS) + a frost pass that
         // reuses BLIT_VS to place the blurred backdrop under a translucent window.
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (down_program, d_src, d_halfpixel, d_offset) = unsafe {
             let p = make_program(&gl, BLUR_VS, DOWN_FS)?;
             (
@@ -917,6 +985,8 @@ impl GlBackend {
                 gl.get_uniform_location(p, "u_offset"),
             )
         };
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (up_program, up_src, up_halfpixel, up_offset) = unsafe {
             let p = make_program(&gl, BLUR_VS, UP_FS)?;
             (
@@ -926,6 +996,8 @@ impl GlBackend {
                 gl.get_uniform_location(p, "u_offset"),
             )
         };
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (frost_program, f_tex, f_screen, f_rect, f_corner) = unsafe {
             let p = make_program(&gl, BLIT_VS, FROST_FS)?;
             (
@@ -937,6 +1009,8 @@ impl GlBackend {
             )
         };
         // Burn/dissolve program (reuses BLIT_VS → u_rect/u_screen).
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (burn_program, bu_rect, bu_screen, bu_tex, bu_opacity, bu_progress, bu_seed, bu_segscale, bu_ember, bu_ember_cool, bu_ember_hot) = unsafe {
             let p = make_program(&gl, BLIT_VS, BURN_FS)?;
             (
@@ -953,6 +1027,8 @@ impl GlBackend {
                 gl.get_uniform_location(p, "u_ember_hot"),
             )
         };
+        // SAFETY: the context is current (crate docs) and `make_program` returned a live, linked
+        // program.
         let (solid_program, sol_rect, sol_screen, sol_color, sol_radius) = unsafe {
             let p = make_program(&gl, BLIT_VS, SOLID_FS)?;
             (
@@ -964,6 +1040,7 @@ impl GlBackend {
             )
         };
         // Double-buffered GPU timer queries for HUD render time (all-or-nothing).
+        // SAFETY: the context is current (crate docs); creating a query has no other requirement.
         let gpu_timers = unsafe {
             match (gl.create_query(), gl.create_query()) {
                 (Ok(a), Ok(b)) => [Some(a), Some(b)],
@@ -1049,6 +1126,7 @@ impl GlBackend {
 
     /// Clear the surface to a colour and present.
     pub fn clear_present(&self, r: f32, g: f32, b: f32, a: f32) -> Result<()> {
+        // SAFETY: the context is current (crate docs), and neither call takes a pointer.
         unsafe {
             self.gl.clear_color(r, g, b, a);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
@@ -1073,6 +1151,9 @@ impl GlBackend {
         let gl = &self.gl;
         let mut slot = self.blur.borrow_mut();
         let mut levels = Vec::with_capacity(MAX_BLUR_LEVELS as usize);
+        // SAFETY: the context is current (crate docs). The old names are taken out of the slot
+        // before they are deleted, so nothing uses them again. `Slice(None)` passes a null
+        // pointer: storage is allocated and nothing is read.
         unsafe {
             if let Some(old) = slot.take() {
                 for lvl in old.levels {
@@ -1136,6 +1217,9 @@ impl GlBackend {
         }
         let passes = passes.clamp(1, chain.levels.len() as i32 - 1) as usize;
         let gl = &self.gl;
+        // SAFETY: the context is current (crate docs). The levels belong to `self.blur`, which
+        // stays borrowed, and `passes < levels.len()`. Draws read 4 vertices from the unit-quad
+        // VAO bound here; the copy goes into GL's own storage, which GL checks.
         unsafe {
             gl.disable(glow::BLEND);
             gl.active_texture(glow::TEXTURE0);
@@ -1182,6 +1266,8 @@ impl GlBackend {
     /// blending is enabled (as in `present_windows`).
     #[allow(clippy::too_many_arguments)]
     fn fill_rect(&self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: [f32; 4], sw: i32, sh: i32) {
+        // SAFETY: the context is current (crate docs), and the caller has bound the unit-quad
+        // VAO, which holds the 4 vertices drawn.
         unsafe {
             self.gl.use_program(Some(self.solid_program));
             self.gl.uniform_2_f32(self.sol_screen.as_ref(), sw as f32, sh as f32);
@@ -1277,6 +1363,8 @@ impl GlBackend {
                 let w = panel_w * p;
                 (px + (panel_w - w) * 0.5, py, w, panel_h)
             };
+            // SAFETY: the context is current (crate docs), and neither call takes a pointer. An
+            // out-of-range size is a GL error.
             unsafe {
                 self.gl.enable(glow::SCISSOR_TEST);
                 // GL scissor origin is bottom-left, so flip Y from our top-left rect.
@@ -1305,6 +1393,7 @@ impl GlBackend {
             text.draw_styled(&self.gl, sw, sh, tx, ly, text_px, [c[0], c[1], c[2], alpha], &style, line);
         }
         if reveal {
+            // SAFETY: the context is current (crate docs), and the call takes no pointer.
             unsafe {
                 self.gl.disable(glow::SCISSOR_TEST);
             }
@@ -1480,6 +1569,9 @@ impl GlBackend {
         if self.timer_count.get() < 2 {
             return; // this slot hasn't been recorded yet
         }
+        // SAFETY: the context is current (crate docs). `q` is a live query, and with two
+        // composites counted this slot has been begun and ended. Each read writes one `u32`, into
+        // glow's own local.
         unsafe {
             if self.gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) == 0 {
                 return; // not ready (shouldn't happen 2 frames on); keep last value
@@ -1515,6 +1607,8 @@ impl GlBackend {
         let RenderParams {
             shadow_radius, shadow_strength, background, blur_passes, blur_radius, ..
         } = self.render;
+        // SAFETY: the context is current (crate docs). The programs and the VAO belong to `self`,
+        // and `q` is not active: every composite that begins a query ends it below.
         unsafe {
             if let Some(q) = timer {
                 self.gl.begin_query(glow::TIME_ELAPSED, q);
@@ -1560,8 +1654,12 @@ impl GlBackend {
                 None
             };
             // Bind this window's pixmap as a texture once, reused across clip rects.
+            // SAFETY: `EGL_NATIVE_PIXMAP_KHR` takes an X pixmap id in the shape of a pointer. It
+            // is never dereferenced, so a stale id only makes `create_image` fail.
             let buffer =
                 unsafe { egl::ClientBuffer::from_ptr((pixmap as usize) as egl::EGLClientBuffer) };
+            // SAFETY: `EGL_NO_CONTEXT` is the context `EGL_NATIVE_PIXMAP_KHR` requires; it is not
+            // dereferenced.
             let no_ctx = unsafe { egl::Context::from_ptr(egl::NO_CONTEXT) };
             let attribs = [egl::IMAGE_PRESERVED as egl::Attrib, 1, egl::ATTRIB_NONE];
             let image = match self
@@ -1579,6 +1677,8 @@ impl GlBackend {
                     continue;
                 }
             };
+            // SAFETY: the context is current (crate docs); creating a texture has no other
+            // requirement.
             let tex = match unsafe { self.gl.create_texture() } {
                 Ok(t) => t,
                 Err(_) => {
@@ -1586,6 +1686,12 @@ impl GlBackend {
                     continue;
                 }
             };
+            // SAFETY: the context is current (crate docs). `image` was created above and is
+            // destroyed only after its last use, and `image_target` has the type of the function
+            // it points to. The unit-quad VAO (4 vertices) is bound at the start of every
+            // iteration, and branches that bind another one restore it. A mesh is uploaded only
+            // at exactly `MESH_N * MESH_N` vertices: its bytes are plain `f32`s borrowed from
+            // `v`, and they fill the buffer the indices refer to.
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                 self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
@@ -1812,6 +1918,8 @@ impl GlBackend {
         if let Some(osd) = osd {
             self.draw_osd(osd, screen_w, screen_h);
         }
+        // SAFETY: the context is current (crate docs), and `timer` is the query begun at the top
+        // of this function.
         unsafe {
             if timer.is_some() {
                 self.gl.end_query(glow::TIME_ELAPSED);
@@ -1838,6 +1946,11 @@ impl Drop for GlBackend {
         let _ = self.egl.destroy_surface(self.display, self.surface);
         let _ = self.egl.destroy_context(self.display, self.context);
         let _ = self.egl.terminate(self.display);
+        // SAFETY: `xdisplay` was opened in `new` and is closed only here. The EGL display using
+        // it was terminated above, and libX11 stays loaded until the `xlib` field is dropped,
+        // after this.
+        // The glow context is dropped later still, with no context current; that is allowed
+        // because its destructor calls GL only if a debug callback was set, and none is.
         unsafe { (self.xlib.XCloseDisplay)(self.xdisplay) };
     }
 }

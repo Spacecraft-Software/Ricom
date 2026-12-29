@@ -74,6 +74,7 @@ reuse lint
   therefore be bypassed already.
 - Claim the compositor selection only with the server grabbed, and refuse if it has an owner.
 - The daemon trusts no client: check input in `proto` and apply the check on both ends.
+- Every `unsafe` block says why it is sound in a `// SAFETY:` comment; clippy fails without one.
 - Turn computed coordinates into integers with `px`, which bounds them. A config file can hold
   any number.
 
@@ -81,7 +82,9 @@ reuse lint
 
 Against The Steelbore Standard and the CLI Standard; ricom makes no conformance claim yet.
 
-- `unsafe` blocks in `crates/backend-gl` lack `// SAFETY:` comments.
+- `GlBackend` is only sound while it is the one GL context on its thread, and nothing enforces
+  that: see "Safety" in the docs of `crates/backend-gl/src/lib.rs`.
+- The GL backend calls `glEGLImageTargetTexture2DOES` without checking for its extension.
 - `ricomctl` has no `schema`, `describe`, `--format`, `--fields` or `--dry-run`; in `--json`
   mode errors go to stdout, and it ignores `AI_AGENT`.
 - The daemon logs to stdout, in color even when piped.
