@@ -7,14 +7,15 @@
 //! `cargo test --test x11 -- --ignored`
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ColormapAlloc, ConnectionExt as _, CreateWindowAux, ImageFormat, VisualClass, Window, WindowClass,
+    AtomEnum, ColormapAlloc, ConnectionExt as _, CreateWindowAux, ImageFormat, PropMode, VisualClass, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -131,7 +132,7 @@ impl Server {
     }
 
     /// Map a window filled with `pixel`: 32-bit ARGB if `argb`, else the root's format.
-    fn show(&self, (x, y): (i16, i16), (w, h): (u16, u16), pixel: u32, argb: bool) {
+    fn show(&self, (x, y): (i16, i16), (w, h): (u16, u16), pixel: u32, argb: bool) -> Window {
         let c = &self.conn;
         let win = c.generate_id().expect("window id");
         let mut aux = CreateWindowAux::new().background_pixel(pixel).border_pixel(0);
@@ -156,6 +157,25 @@ impl Server {
             .expect("create window");
         c.map_window(win).expect("map window");
         c.sync().expect("sync");
+        win
+    }
+
+    /// Set a window's whole-window opacity, 0 to `u32::MAX`.
+    fn set_opacity(&self, win: Window, opacity: u32) {
+        let c = &self.conn;
+        let atom = c.intern_atom(false, b"_NET_WM_WINDOW_OPACITY").expect("send InternAtom").reply().expect("atom").atom;
+        c.change_property32(PropMode::REPLACE, win, atom, AtomEnum::CARDINAL, &[opacity]).expect("set opacity");
+        c.sync().expect("sync");
+    }
+
+    /// Send one raw request line to ricom's control socket and return the reply line.
+    fn request(&self, line: &str) -> String {
+        let name = format!("ricom-{}.sock", self.display.trim_start_matches(':'));
+        let mut socket = UnixStream::connect(self.dir.join(name)).expect("connect to ricom");
+        writeln!(socket, "{line}").expect("send request");
+        let mut reply = String::new();
+        BufReader::new(socket).read_line(&mut reply).expect("read reply");
+        reply
     }
 
     /// The color on the screen at `(x, y)`, as `0xRRGGBB`.
@@ -211,6 +231,34 @@ fn fullscreen_opaque_window_is_bypassed() {
     let _ricom = s.ricom();
     s.show((0, 0), SCREEN, GREEN, false);
     s.wait_for_log("fullscreen bypass");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn fullscreen_window_turned_translucent_is_composited() {
+    let s = Server::start("fullscreen-translucent");
+    let _ricom = s.ricom();
+    s.show((100, 100), (300, 300), GREEN, false);
+    let top = s.show((0, 0), SCREEN, 0, false);
+    s.wait_for_log("fullscreen bypass");
+    s.set_opacity(top, 0); // black, now fully see-through
+    s.wait_for_pixel((250, 250), GREEN);
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn out_of_range_requests_are_refused() {
+    let s = Server::start("requests");
+    let mut ricom = s.ricom();
+    let win = s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    // Straight to the socket, past `ricomctl`'s own checks.
+    let animate = format!(r#"{{"animate":{{"win":{win},"effect":"slide","params":[["dx","1e30"]]}}}}"#);
+    for request in [animate.as_str(), r#"{"font":{"path":"","size":1e9}}"#] {
+        let reply = s.request(request);
+        assert!(reply.contains("wants a number"), "{request}: {reply}");
+    }
+    assert!(ricom.is_running());
 }
 
 #[test]

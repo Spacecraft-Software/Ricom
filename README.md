@@ -186,7 +186,8 @@ Working today:
 - **unredir-if-possible** — when one window covers the whole screen (e.g. fullscreen video), ricom
   unredirects and steps aside so it page-flips straight to the display (compositor cost → ~0); it drops
   back to compositing the instant a smaller window sits on top (e.g. a corner overlay), so that case
-  stays tear-free.
+  stays tear-free. A window that can show what is below it — one with an alpha channel, or an opacity
+  under 1 — is always composited.
 - **Effects** — **per-window opacity** (`_NET_WM_WINDOW_OPACITY`), **fades** in on map and out on
   unmap/destroy (200 ms ease-out on a `calloop` frame clock; a closing window's last frame is kept and
   faded), soft **left+bottom drop shadows**, **rounded corners** (shadow follows the corner), and

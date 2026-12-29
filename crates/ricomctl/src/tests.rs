@@ -123,3 +123,28 @@ fn errors_are_usage() {
     assert!(matches!(parse(&["font", "/x.ttf", "notanum"]), Err(Exit::Usage(_))));
     assert!(matches!(parse(&["font", "/x.ttf", "1.0", "extra"]), Err(Exit::Usage(_))));
 }
+
+#[test]
+fn bad_values_are_usage() {
+    for args in [
+        &["notify", "x", "NaN"][..],
+        &["notify", "x", "-5"],
+        &["notify", "x", "1e12"],
+        &["notify", "a\x1b[31mb"],
+        &["font", "/x.ttf", "NaN"],
+        &["font", "/x.ttf", "0"],
+        &["font", "/x.ttf", "1e9"],
+        &["animate", "0x1", "slide", "dx=1e30"],
+        &["animate", "0x1", "spin", "duration=NaN"],
+        &["set", "open", "pop", "from=-1"],
+    ] {
+        assert!(matches!(parse(args), Err(Exit::Usage(_))), "{args:?}");
+    }
+    // Lines are fine: the compositor lays them out.
+    assert!(matches!(cmd(&["notify", "a\nb", "0"]), Command::Notify { timeout_ms: Some(0), .. }));
+}
+
+#[test]
+fn printable_defuses_escapes() {
+    assert_eq!(printable("a\x1b]0;x\x07 é"), "a\u{fffd}]0;x\u{fffd} é");
+}

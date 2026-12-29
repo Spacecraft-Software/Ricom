@@ -125,3 +125,17 @@ fn display_sanitised() {
     assert_eq!(sanitize_display(""), "");
     assert_eq!(sanitize_display(":10.2"), "10_2");
 }
+
+#[test]
+fn check_param_wants_finite_numbers_in_range() {
+    for (key, value) in [("dx", "-1920"), ("duration", "0"), ("duration", "-1"), ("from", "0"), ("depth", "1"), ("edge", "left")] {
+        assert!(check_param(key, value).is_ok(), "{key}={value}");
+    }
+    for (key, value) in [
+        ("dx", "NaN"), ("dx", "inf"), ("dy", "-inf"), ("dx", "1e30"), ("dx", "abc"), ("dx", ""),
+        ("from", "-0.5"), ("from", "1000"), ("depth", "1.1"), ("spring", "nan"),
+    ] {
+        let err = check_param(key, value).unwrap_err();
+        assert!(err.contains(key), "{err}");
+    }
+}
