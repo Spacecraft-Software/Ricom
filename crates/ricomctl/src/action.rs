@@ -9,6 +9,11 @@ use crate::cli::{
 use crate::error::Error;
 use crate::text::quote;
 
+/// The path to send: ricom may run in another directory. An empty one turns text off.
+pub fn font_path(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// `toast` is for the old `version`, whose purpose is to show it on the screen.

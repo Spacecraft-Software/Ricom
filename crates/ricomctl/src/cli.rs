@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::limits;
+
 const EXAMPLES: &str = "\
 Examples:
   ricomctl window list
@@ -32,7 +34,7 @@ pub struct Cli {
 #[command(next_help_heading = "Global options")]
 pub struct Global {
     /// Control socket (default: the one for $DISPLAY)
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(long, global = true, value_name = "PATH", value_parser = socket_path)]
     pub socket: Option<PathBuf>,
     /// Same as --format json
     #[arg(long, global = true)]
@@ -46,6 +48,13 @@ pub struct Global {
     /// For lists: print one value per record, each ended by a NUL byte
     #[arg(short = '0', long, global = true)]
     pub print0: bool,
+    /// Say what the command would do, and do nothing. ricom is not asked, so a missing
+    /// window or file goes unnoticed
+    #[arg(long, global = true)]
+    pub dry_run: bool,
+    /// Do not ask for confirmation; needed for `compositor quit` outside a terminal
+    #[arg(short, long, global = true, visible_alias = "force")]
+    pub yes: bool,
     /// Show the answer or a confirmation on the screen too
     #[arg(long, global = true)]
     pub toast: bool,
@@ -186,7 +195,7 @@ pub enum Noun {
 pub enum CompositorVerb {
     /// Show its version and state
     Get,
-    /// Shut it down cleanly
+    /// Shut it down cleanly, after asking
     Quit,
 }
 
@@ -231,6 +240,7 @@ pub enum FontVerb {
     /// Change it, until the configuration is applied again
     Update {
         /// A .ttf or .otf file
+        #[arg(value_parser = path)]
         path: String,
         /// Size multiplier (default: the current one)
         #[arg(long, value_name = "N", value_parser = font_size, allow_negative_numbers = true)]
@@ -264,7 +274,7 @@ pub enum FpsVerb {
 
 #[derive(Debug, Args)]
 pub struct OldFont {
-    #[arg(hide = true)]
+    #[arg(hide = true, value_parser = path)]
     pub path: Option<String>,
     #[arg(hide = true, value_parser = font_size, allow_negative_numbers = true)]
     pub size: Option<f32>,
@@ -285,7 +295,7 @@ pub struct Animate {
     #[arg(value_parser = clap::builder::PossibleValuesParser::new(proto::EFFECTS))]
     pub effect: String,
     /// Effect parameters; see `ricomctl effect list`
-    #[arg(value_name = "KEY=VALUE", value_parser = param)]
+    #[arg(value_name = "KEY=VALUE", value_parser = param, num_args = 0..=limits::PARAMS)]
     pub params: Vec<(String, String)>,
 }
 
@@ -294,9 +304,10 @@ pub struct TransitionUpdate {
     #[arg(value_parser = clap::builder::PossibleValuesParser::new(["open", "close", "show", "hide", "move", "focus"]))]
     pub event: String,
     /// An effect from `ricomctl effect list`, or another preset such as fade or none
+    #[arg(value_parser = word)]
     pub effect: String,
     /// Effect parameters; see `ricomctl effect list`
-    #[arg(value_name = "KEY=VALUE", value_parser = param)]
+    #[arg(value_name = "KEY=VALUE", value_parser = param, num_args = 0..=limits::PARAMS)]
     pub params: Vec<(String, String)>,
 }
 
@@ -320,18 +331,41 @@ fn window_id(s: &str) -> Result<proto::WinId, String> {
     parsed.map_err(|_| "want a decimal number or 0x hex".into())
 }
 
+fn at_most(s: &str, max: usize) -> Result<String, String> {
+    if s.chars().count() <= max { Ok(s.into()) } else { Err(format!("want at most {max} characters")) }
+}
+
+fn word(s: &str) -> Result<String, String> {
+    at_most(s, limits::WORD)
+}
+
+fn text(s: &str) -> Result<String, String> {
+    at_most(s, limits::TEXT)
+}
+
+fn bytes_at_most(s: &str, max: usize) -> Result<String, String> {
+    if s.len() <= max { Ok(s.into()) } else { Err(format!("want at most {max} bytes")) }
+}
+
+fn path(s: &str) -> Result<String, String> {
+    bytes_at_most(s, limits::PATH)
+}
+
+fn socket_path(s: &str) -> Result<PathBuf, String> {
+    bytes_at_most(s, limits::SOCKET_PATH).map(PathBuf::from)
+}
+
 fn param(s: &str) -> Result<(String, String), String> {
+    word(s)?;
     let (key, value) = s.split_once('=').ok_or("want key=value")?;
     proto::check_param(key, value)?;
     Ok((key.into(), value.into()))
 }
 
-/// Parse a hold time that fits the whole milliseconds the protocol carries.
 fn seconds(s: &str) -> Result<f64, String> {
-    let max = f64::from(u32::MAX) / 1000.0;
     match s.parse::<f64>() {
-        Ok(n) if (0.0..=max).contains(&n) => Ok(n),
-        _ => Err(format!("want seconds, 0 to {max:.0}")),
+        Ok(n) if limits::SECONDS.contains(&n) => Ok(n),
+        _ => Err(format!("want seconds, {} to {}", limits::SECONDS.start(), limits::SECONDS.end())),
     }
 }
 
@@ -341,11 +375,4 @@ fn font_size(s: &str) -> Result<f32, String> {
         Ok(n) if proto::FONT_SIZES.contains(&n) => Ok(n),
         _ => Err(format!("want a number from {} to {}", proto::FONT_SIZES.start(), proto::FONT_SIZES.end())),
     }
-}
-
-/// Far more than fits on a screen, and well below the size of request ricom accepts.
-const TEXT_MAX: usize = 4096;
-
-fn text(s: &str) -> Result<String, String> {
-    if s.chars().count() <= TEXT_MAX { Ok(s.into()) } else { Err(format!("want at most {TEXT_MAX} characters")) }
 }

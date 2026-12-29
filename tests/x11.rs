@@ -447,14 +447,55 @@ fn ricomctl_reads_and_changes_a_running_ricom() {
     assert_eq!(s.request(r#""reload""#), "\"ok\"\n", "version 9 keeps its reply");
     assert_eq!(s.status(r#""status""#).unredir, before.unredir);
 
-    assert_eq!(data(&["compositor", "quit"])["was_running"], true);
+    assert_eq!(data(&["compositor", "quit", "--yes"])["was_running"], true);
     let deadline = Instant::now() + TIMEOUT;
     while ricom.is_running() {
         assert!(Instant::now() < deadline, "ricom must exit");
         std::thread::sleep(POLL);
     }
-    assert_eq!(data(&["compositor", "quit"])["was_running"], false);
+    assert_eq!(data(&["compositor", "quit", "--yes"])["was_running"], false);
     assert_eq!(s.ricomctl(&["window", "list"]).0, 6);
+}
+
+/// Whoever retries a command must not make things worse, and a dry run must do nothing.
+#[test]
+#[ignore = "needs Xvfb and a font"]
+fn repeating_an_idempotent_command_changes_nothing_more() {
+    let s = Server::start("repeat");
+    let _ricom = s.ricom();
+    let data = |args: &[&str]| {
+        let (exit, json) = s.ricomctl(args);
+        assert_eq!(exit, 0, "{args:?}: {json}");
+        json["data"].clone()
+    };
+    let state = || (s.status(r#""status""#), s.request(r#"{"v":10,"command":"get_anim"}"#));
+    let font = test_font();
+    // Each one changes something the first time; the last undoes them all.
+    let commands: [&[&str]; 9] = [
+        &["hud", "update", "--visible", "on"],
+        &["hud", "update", "--auto-move", "off"],
+        &["bypass", "update", "off"],
+        &["transition", "update", "close", "slide", "duration=0.5"],
+        &["transition", "update", "open", "none"],
+        &["font", "update", font.to_str().expect("UTF-8"), "--size", "1.7"],
+        &["bypass", "update", "on"],
+        &["hud", "update", "--visible", "off"],
+        &["config", "apply"],
+    ];
+    for args in commands {
+        let before = state();
+        assert_eq!(data(&[args, &["--dry-run"]].concat())["idempotent"], true, "{args:?}");
+        assert_eq!(state(), before, "a dry run of {args:?} must change nothing");
+        let first = data(args);
+        let after = state();
+        assert_ne!(after, before, "{args:?} must do something");
+        assert_eq!(data(args), first, "{args:?}");
+        assert_eq!(state(), after, "{args:?} again must change nothing more");
+    }
+    // The others say so.
+    for args in [&["hud", "update", "--visible", "toggle"][..], &["notification", "create", "hi"]] {
+        assert_eq!(data(&[args, &["--dry-run"]].concat())["idempotent"], false, "{args:?}");
+    }
 }
 
 /// A usable font: `RICOM_TEST_FONT`, else where Debian's `fonts-dejavu-core` puts one.

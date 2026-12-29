@@ -20,6 +20,7 @@ pub enum Code {
     ProtocolMismatch,
     Timeout,
     Unavailable,
+    Canceled,
 }
 
 impl Code {
@@ -35,12 +36,13 @@ impl Code {
             Code::ProtocolMismatch => "PROTOCOL_MISMATCH",
             Code::Timeout => "TIMEOUT",
             Code::Unavailable => "UNAVAILABLE",
+            Code::Canceled => "CANCELED",
         }
     }
 
     pub fn exit(self) -> u8 {
         match self {
-            Code::InternalError | Code::InvalidConfig => 1,
+            Code::InternalError | Code::InvalidConfig | Code::Canceled => 1,
             Code::InvalidArgument | Code::MissingArgument => 2,
             Code::NotFound => 3,
             Code::PermissionDenied => 4,

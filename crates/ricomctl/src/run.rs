@@ -5,10 +5,11 @@
 use proto::{Command, Reply};
 use serde_json::{Value, json};
 
-use crate::action::Action;
+use crate::action::{Action, font_path};
 use crate::cli::Switch;
 use crate::client::{Client, status, unexpected};
 use crate::error::{Code, Error};
+use crate::plan::Plan;
 use crate::record::{Compositor, Effect, Transition, Window, effects};
 
 /// The result of a command.
@@ -19,6 +20,8 @@ pub enum Answer {
     Window(Box<Window>),
     Transitions(Vec<Transition>),
     Effects(Vec<Effect>),
+    /// What a command would do.
+    Plan(Plan),
     /// Something changed: the resulting state, and a sentence for people.
     Done { state: Value, message: String },
 }
@@ -96,9 +99,7 @@ pub fn run(action: Action, mut client: Client) -> Result<Answer, Error> {
             done(json!({ "bypass_allowed": now.bypass_allowed, "bypassed": now.bypassed }), message)
         }
         Action::FontUpdate { path, size } => {
-            // ricom may run in another directory. An empty path turns text off.
-            let path = std::path::absolute(&path).map_or(path, |p| p.to_string_lossy().into_owned());
-            client.send(Command::Font { path, size }, "font update --help").map_err(|e| match e.code {
+            client.send(Command::Font { path: font_path(&path), size }, "font update --help").map_err(|e| match e.code {
                 Code::NotFound => Error { hint: "fc-list : file".into(), ..e },
                 _ => e,
             })?;
