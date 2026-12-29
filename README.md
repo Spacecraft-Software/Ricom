@@ -210,7 +210,7 @@ Working today:
   font via `fontdue`) — ricom's first on-screen text.
   The hotkey's modifiers + arrow keys move it between corners live, and it auto-scales with resolution
   (2× at 4K). By default it also **auto-hops** to a random other corner every 5 minutes (fading out,
-  then back in), tuned by the `[fps] auto_move*` keys and toggled for the session with `ricomctl fps auto`.
+  then back in), tuned by the `[fps] auto_move*` keys and toggled for the session with `ricomctl hud update --auto-move`.
 - **Load average** — a `loadavg`-style 1m/5m/15m rolling average of compositor FPS and GPU
   render time (from a per-second ring), shown as a block in the FPS HUD and logged on demand
   with `kill -USR1 $(pidof ricom)`. Damage-driven, so it reads ~idle during fullscreen bypass
@@ -503,7 +503,7 @@ socket at `$XDG_RUNTIME_DIR/ricom-<display>.sock` (falling back to
 `/tmp/ricom-<uid>-<display>.sock`), and a bind failure is non-fatal — signals still work.
 
 ```
-  $ ricomctl list
+  $ ricomctl window list
         │  build Command → connect → write one JSON line → read one JSON reply
         ▼
   ┌───────────────────────────────────────────┐
@@ -515,28 +515,56 @@ socket at `$XDG_RUNTIME_DIR/ricom-<display>.sock` (falling back to
 ```
 
 ```sh
-ricomctl list                 # tracked windows (id, class, opacity, geometry, title)
-ricomctl inspect 0x1a00007    # one window's details
-ricomctl fps toggle           # flip the FPS HUD
-ricomctl fps auto off         # stop the HUD's corner auto-hop (on|off|toggle; session-only; reload reverts)
-ricomctl unredir off          # force compositing at fullscreen (on|off|toggle; effects show on fullscreen)
-ricomctl reload               # re-read the config (same as SIGHUP)
-ricomctl notify "hello" 3     # on-screen toast for 3s (top-center; effect via [osd] open/close)
-ricomctl animate 0x1a00007 spin  # play a transform on one window (spin|pop|stretch|unroll|slide|wobble|wave|ripple|drain|reset)
-ricomctl animate 0x1a00007 ripple amplitude=0.12 duration=4  # override effect params (key=value; keys mirror [anim])
-ricomctl animate 0x1a00007 slide edge=bottom-right  # fly in from just off-screen (default: top-left corner, ease-in, 0.3s)
-ricomctl animate 0x1a00007 drain depth=1  # drain a live window to a point and hold; `animate <win> reset` restores
-ricomctl set close drain turns=3   # live-select a transition's effect + params (session-only; reload reverts)
-ricomctl effects              # schematic (t=0 → ½ → 1) + params for every effect
-ricomctl ping                 # liveness + version banner, incl. the running build's stamp (`version` adds a toast)
-ricomctl --json list          # machine-readable reply
+ricomctl compositor get                 # version, build, and the state of the HUD, bypass and font
+ricomctl window list                    # tracked windows (id, class, opacity, geometry, title)
+ricomctl window get 0x1a00007           # one window, and the effects that apply to it
+ricomctl hud update --visible on        # show the FPS HUD (on|off|toggle)
+ricomctl hud update --auto-move off     # stop its corner auto-hop
+ricomctl bypass update off              # force compositing at fullscreen, so that effects show
+ricomctl config apply                   # re-read the config (same as SIGHUP); reports a broken one
+ricomctl font update ~/x.ttf --size 1.2 # change the font of on-screen text
+ricomctl notification create "hello" --seconds 3   # on-screen toast (top-center; effect via [osd] open/close)
+ricomctl window animate 0x1a00007 spin  # play an effect on one window
+ricomctl window animate 0x1a00007 ripple amplitude=0.12 duration=4  # override effect params (keys mirror [anim])
+ricomctl window animate 0x1a00007 slide edge=bottom-right  # fly in from just off-screen
+ricomctl window animate 0x1a00007 drain depth=1  # drain to a point and hold; the `reset` effect restores
+ricomctl transition list                # each transition's effect, and the built-in default
+ricomctl transition update close drain turns=3   # choose a transition's effect
+ricomctl effect list                    # schematic (start → middle → end) + params for every effect
+ricomctl compositor quit                # shut ricom down cleanly
 ```
 
-`ricomctl` is a thin client (std + a shared `proto` crate — no GL); the wire format is
+Changes last until the configuration is applied again. The earlier words (`list`, `inspect`, `get`,
+`set`, `animate`, `fps`, `unredir`, `font`, `notify`, `effects`, `ping`, `version`, `reload`,
+`quit`) still work as shortcuts.
+
+**In scripts:** in a pipe, or with `AI_AGENT`, `AGENT` or `CI` set, the output is JSON:
+`{"metadata": …, "data": …}`. Choose another form with `--format json|jsonl|yaml|csv`, and only some
+fields with `--fields id,title`; `--print0` prints one field, each value ended by a NUL. For text in
+a pipe, add `--color always`. Errors go to stderr, as JSON whenever the output is, with a `hint` that
+says what to run next. Window titles come from other programs: do not trust them. Nothing shows on
+the screen unless you add `--toast`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | Unexpected failure, or a broken configuration file |
+| 2 | Wrong usage, or a value out of range |
+| 3 | No such window or font file |
+| 4 | Not allowed to use the socket or to read the font |
+| 6 | ricom is not running on this display |
+| 7 | The running ricom is another version; log out and back in after an update |
+| 8 | ricom did not answer in time |
+| 9 | Not available: messages are turned off, or the backend cannot draw the effect |
+
+**Accessible output:** `--accessible` or `SPACECRAFT_A11Y=1` prints plain labeled lines, without
+tables or drawings.
+
+`ricomctl` is a thin client (no GL, nothing from the compositor but the shared `proto` crate); the wire format is
 newline-delimited JSON: either a bare command, or
 `{"v":10,"toast":false,"command":…}`, which gets errors as `{"error":{"code":…,"message":…}}` and
-shows nothing on screen unless `toast` is true. `notify` renders a native OSD banner via the text engine (styled under
-`[osd]`). `animate` / `set` drive animation overrides live (one-shot per-window + per-category);
+shows nothing on screen unless `toast` is true. `notification create` renders a native OSD banner via the text engine (styled under
+`[osd]`). `window animate` / `transition update` drive animation overrides live (one-shot per-window + per-category);
 live per-window opacity / dim overrides are still planned.
 
 ## Roadmap
@@ -557,7 +585,7 @@ and **inactive-window dimming** (unfocused windows dim; focus from `_NET_ACTIVE_
 FocusChange, per-rule exemptible); and a **Unix-socket control channel** (`ricomctl`) —
 live `list` / `inspect` / `animate` / `set` / `effects` / `fps toggle` / `unredir` / `reload` over a per-`$DISPLAY` socket.
 Plus **unredir-if-possible** — a lone fullscreen window bypasses the compositor and page-flips straight to
-the display (live-toggled via `ricomctl unredir`) — and an **`above`** rule that keeps matching windows
+the display (live-toggled via `ricomctl bypass update`) — and an **`above`** rule that keeps matching windows
 composited on top regardless of X stacking. And a second render backend: a pure-x11rb **XRender**
 renderer behind the same `Backend` trait (RENDER + XFIXES, tear-free via Present, buffer-age partial
 repaint), picked with `backend = "xrender"` / `--backend xrender` — effects it can't draw fall back

@@ -1,150 +1,394 @@
-//! Arg-parsing tests for `ricomctl` — pure (no socket / env / X), runnable anywhere.
+//! Tests of the pure parts: no socket, environment or terminal.
+
+use std::path::PathBuf;
+
+use serde_json::json;
 
 use super::*;
+use cli::Switch;
+use record::{Compositor, Transition, Window};
 
-fn parse(args: &[&str]) -> Result<Cli, Exit> {
-    Cli::parse_from(args.iter().map(|s| (*s).to_string()))
+fn parse(args: &[&str]) -> Result<Cli, Error> {
+    let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let all = std::iter::once("ricomctl".to_string()).chain(args.iter().cloned());
+    Cli::try_parse_from(all).map_err(|e| Error::from_clap(&e, &args))
 }
-fn cmd(args: &[&str]) -> Command {
-    parse(args).unwrap().command
+
+fn action(args: &[&str]) -> Action {
+    parse(args).and_then(|c| Action::try_from(c.noun)).unwrap_or_else(|e| panic!("{args:?}: {e:?}"))
+}
+
+fn refusal(args: &[&str]) -> Error {
+    match parse(args).and_then(|c| Action::try_from(c.noun)) {
+        Ok(action) => panic!("{args:?} was accepted: {action:?}"),
+        Err(e) => e,
+    }
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// Every command, in its new words and its old ones.
+fn commands() -> Vec<(&'static [&'static str], &'static [&'static str], Action)> {
+    let hud = |visible, auto_move| Action::HudUpdate { visible, auto_move };
+    vec![
+        (&["compositor", "get"], &["ping"], Action::CompositorGet { toast: false }),
+        (&["compositor", "quit"], &["quit"], Action::CompositorQuit),
+        (&["config", "apply"], &["reload"], Action::ConfigApply),
+        (&["window", "list"], &["list"], Action::WindowList),
+        (&["window", "get", "0x1a00007"], &["inspect", "27262983"], Action::WindowGet(0x1a00007)),
+        (
+            &["window", "animate", "0x1", "ripple", "amplitude=0.1", "duration=3"],
+            &["animate", "1", "ripple", "amplitude=0.1", "duration=3"],
+            Action::WindowAnimate { id: 1, effect: "ripple".into(), params: pairs(&[("amplitude", "0.1"), ("duration", "3")]) },
+        ),
+        (&["transition", "list"], &["get"], Action::TransitionList),
+        (
+            &["transition", "update", "close", "drain", "turns=-3"],
+            &["set", "close", "drain", "turns=-3"],
+            Action::TransitionUpdate { event: "close".into(), effect: "drain".into(), params: pairs(&[("turns", "-3")]) },
+        ),
+        (&["hud", "update", "--visible", "toggle"], &["fps", "toggle"], hud(Some(Switch::Toggle), None)),
+        (&["hud", "update", "--auto-move", "toggle"], &["fps", "auto"], hud(None, Some(Switch::Toggle))),
+        (&["hud", "update", "--auto-move", "off"], &["fps", "auto", "off"], hud(None, Some(Switch::Off))),
+        (&["bypass", "update", "on"], &["unredir", "on"], Action::BypassUpdate(Switch::On)),
+        (&["font", "update", "/x y.ttf"], &["font", "/x y.ttf"], Action::FontUpdate { path: "/x y.ttf".into(), size: None }),
+        (
+            &["font", "update", "/x.ttf", "--size", "1.5"],
+            &["font", "/x.ttf", "1.5"],
+            Action::FontUpdate { path: "/x.ttf".into(), size: Some(1.5) },
+        ),
+        (
+            &["notification", "create", "it's a\nb", "--seconds", "3"],
+            &["notify", "it's a\nb", "3"],
+            Action::NotificationCreate { text: "it's a\nb".into(), seconds: Some(3.0) },
+        ),
+        (&["effect", "list"], &["effects"], Action::EffectList),
+    ]
 }
 
 #[test]
-fn commands_map() {
-    assert_eq!(cmd(&["ping"]), Command::Ping);
-    assert_eq!(cmd(&["reload"]), Command::Reload);
-    assert_eq!(cmd(&["list"]), Command::List);
-    assert_eq!(cmd(&["get"]), Command::GetAnim);
-    assert_eq!(cmd(&["fps", "toggle"]), Command::FpsToggle);
-    assert_eq!(cmd(&["fps", "auto"]), Command::FpsAutoMove { enable: None });
-    assert_eq!(cmd(&["fps", "auto", "on"]), Command::FpsAutoMove { enable: Some(true) });
-    assert_eq!(cmd(&["fps", "auto", "off"]), Command::FpsAutoMove { enable: Some(false) });
-    assert_eq!(cmd(&["fps", "auto", "toggle"]), Command::FpsAutoMove { enable: None });
-    assert_eq!(cmd(&["unredir", "on"]), Command::Unredir { enable: Some(true) });
-    assert_eq!(cmd(&["unredir", "off"]), Command::Unredir { enable: Some(false) });
-    assert_eq!(cmd(&["unredir", "toggle"]), Command::Unredir { enable: None });
-    assert_eq!(cmd(&["inspect", "0x1a00007"]), Command::Inspect { win: 0x1a00007 });
-    assert_eq!(cmd(&["inspect", "42"]), Command::Inspect { win: 42 });
-    assert_eq!(cmd(&["notify", "hi"]), Command::Notify { text: "hi".into(), timeout_ms: None });
-    assert_eq!(cmd(&["notify", "hi", "3"]), Command::Notify { text: "hi".into(), timeout_ms: Some(3000) });
-    assert_eq!(cmd(&["version"]), Command::Version);
-    assert_eq!(cmd(&["quit"]), Command::Quit);
-    assert_eq!(
-        cmd(&["animate", "0x1a00007", "spin"]),
-        Command::Animate { win: 0x1a00007, effect: "spin".into(), params: vec![] }
-    );
-    assert_eq!(
-        cmd(&["animate", "42", "wobble"]),
-        Command::Animate { win: 42, effect: "wobble".into(), params: vec![] }
-    );
-    // Trailing key=value tokens become ordered params (server types + validates them).
-    assert_eq!(
-        cmd(&["animate", "0x1", "ripple", "amplitude=0.1", "duration=3"]),
-        Command::Animate {
-            win: 1,
-            effect: "ripple".into(),
-            params: vec![("amplitude".into(), "0.1".into()), ("duration".into(), "3".into())],
+fn old_and_new_words_mean_the_same() {
+    for (new, old, want) in commands() {
+        assert_eq!(action(new), want, "{new:?}");
+        assert_eq!(action(old), want, "{old:?}");
+    }
+    // Its purpose is the message on the screen.
+    assert_eq!(action(&["version"]), Action::CompositorGet { toast: true });
+    // A file that has the name of the verb is still reachable.
+    assert_eq!(action(&["font", "./update"]), Action::FontUpdate { path: "./update".into(), size: None });
+}
+
+/// `metadata.command` and hints name the new words, quoted so that they can be run again.
+#[test]
+fn command_text_parses_back() {
+    for (new, _, want) in commands() {
+        let text = want.command();
+        assert!(text.starts_with(&format!("ricomctl {} {}", new[0], new[1])), "{text}");
+        let words = unquote(&text);
+        let words: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        assert_eq!(action(&words), want, "{text}");
+    }
+}
+
+/// Split as a POSIX shell would, for what `quote` writes.
+fn unquote(text: &str) -> Vec<String> {
+    let (mut words, mut word, mut inside) = (Vec::new(), String::new(), false);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => inside = !inside,
+            '\\' if !inside => word.extend(chars.next()),
+            ' ' if !inside => words.push(std::mem::take(&mut word)),
+            c => word.push(c),
         }
-    );
-    // set: category + effect + optional k=v params.
-    assert_eq!(
-        cmd(&["set", "open", "pop"]),
-        Command::SetAnim { category: "open".into(), effect: "pop".into(), params: vec![] }
-    );
-    assert_eq!(
-        cmd(&["set", "close", "drain", "turns=3"]),
-        Command::SetAnim {
-            category: "close".into(),
-            effect: "drain".into(),
-            params: vec![("turns".into(), "3".into())],
-        }
-    );
-    // font: path (+ optional size). A nonexistent path passes through un-canonicalised.
-    assert_eq!(
-        cmd(&["font", "/nonexistent-ricom-test.ttf"]),
-        Command::Font { path: "/nonexistent-ricom-test.ttf".into(), size: None }
-    );
-    assert_eq!(
-        cmd(&["font", "/nonexistent-ricom-test.ttf", "1.5"]),
-        Command::Font { path: "/nonexistent-ricom-test.ttf".into(), size: Some(1.5) }
-    );
+    }
+    words.push(word);
+    words
 }
 
 #[test]
-fn fmt_effect_joins_params() {
-    assert_eq!(fmt_effect("fade", &[]), "fade");
-    assert_eq!(
-        fmt_effect("pop", &[("duration".into(), "0.2".into()), ("from".into(), "0.85".into())]),
-        "pop  duration=0.2 from=0.85"
-    );
+fn global_options_go_anywhere() {
+    for args in [
+        &["--json", "--socket", "/tmp/x.sock", "window", "list"][..],
+        &["window", "list", "--socket", "/tmp/x.sock", "--json"],
+        &["window", "--json", "list", "--socket=/tmp/x.sock"],
+        &["--json", "list", "--socket", "/tmp/x.sock"],
+    ] {
+        let global = parse(args).expect("a valid command").global;
+        assert!(global.json, "{args:?}");
+        assert_eq!(global.socket, Some(PathBuf::from("/tmp/x.sock")), "{args:?}");
+    }
+    let fields = parse(&["window", "list", "--fields", "id,title"]).expect("a valid command").global.fields;
+    assert_eq!(fields, ["id", "title"]);
 }
 
 #[test]
-fn globals_before_command() {
-    let cli = parse(&["--json", "--socket", "/tmp/x.sock", "list"]).unwrap();
-    assert!(cli.json);
-    assert_eq!(cli.socket, Some(PathBuf::from("/tmp/x.sock")));
-    assert_eq!(cli.command, Command::List);
+fn contradicting_options_are_refused_across_the_command() {
+    for args in [
+        &["--quiet", "window", "list", "--verbose"][..],
+        &["--json", "window", "list", "--format", "csv"],
+        &["--no-color", "list", "--color", "always"],
+        &["--accessible", "list", "--no-accessible"],
+        &["-0", "list", "--json"],
+    ] {
+        let e = check(&parse(args).expect("each option alone is valid").global).expect_err("must be refused");
+        assert_eq!(e.code, Code::InvalidArgument, "{args:?}");
+    }
+    assert_eq!(check(&parse(&["--json", "list", "--format", "json"]).expect("valid").global), Ok(()));
 }
 
 #[test]
-fn help_and_version_go_to_stdout() {
-    assert!(matches!(parse(&["-h"]), Err(Exit::Stdout(_))));
-    assert!(matches!(parse(&["--version"]), Err(Exit::Stdout(_))));
-    assert!(matches!(parse(&["effects"]), Err(Exit::Stdout(_)))); // client-side listing, no server
+fn wrong_usage_exits_2_with_a_next_step() {
+    for (args, code, hint) in [
+        (&[][..], Code::MissingArgument, "ricomctl --help"),
+        (&["window"], Code::MissingArgument, "ricomctl window --help"),
+        (&["fps"], Code::MissingArgument, "ricomctl fps --help"),
+        (&["window", "get"], Code::MissingArgument, "ricomctl window get <WINDOW>"),
+        (&["font"], Code::MissingArgument, "ricomctl font update <PATH>"),
+        (&["bogus"], Code::InvalidArgument, "ricomctl --help"),
+        (&["window", "bogus"], Code::InvalidArgument, "ricomctl window --help"),
+        (&["window", "get", "zz"], Code::InvalidArgument, "ricomctl window get --help"),
+        (&["window", "list", "extra"], Code::InvalidArgument, "ricomctl window list --help"),
+        (&["window", "list", "--format", "explore"], Code::InvalidArgument, "ricomctl window list --help"),
+    ] {
+        let e = refusal(args);
+        assert_eq!((e.code, e.hint.as_str(), e.code.exit()), (code, hint, 2), "{args:?}: {}", e.message);
+        assert!(!e.message.is_empty() && !e.message.contains(char::is_control), "{args:?}: {:?}", e.message);
+    }
+    for args in [&["hud", "update"][..], &["notify"], &["animate", "0x1"], &["set", "close"], &["unredir"]] {
+        assert_eq!(refusal(args).code, Code::MissingArgument, "{args:?}");
+    }
 }
 
 #[test]
-fn errors_are_usage() {
-    assert!(matches!(parse(&[]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["bogus"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["fps"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["fps", "nope"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["fps", "auto", "nope"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["fps", "auto", "on", "extra"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["unredir"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["unredir", "nope"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["unredir", "on", "extra"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["inspect"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["inspect", "zz"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["list", "extra"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["get", "extra"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["quit", "x"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["--socket"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["notify"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["animate"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["animate", "0x1"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["animate", "zz", "spin"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["animate", "0x1", "spin", "extra"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["set"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["set", "close"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["set", "close", "drain", "notakv"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["font"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["font", "/x.ttf", "notanum"]), Err(Exit::Usage(_))));
-    assert!(matches!(parse(&["font", "/x.ttf", "1.0", "extra"]), Err(Exit::Usage(_))));
-}
-
-#[test]
-fn bad_values_are_usage() {
+fn values_out_of_range_are_refused() {
     for args in [
         &["notify", "x", "NaN"][..],
         &["notify", "x", "-5"],
         &["notify", "x", "1e12"],
-        &["notify", "a\x1b[31mb"],
         &["font", "/x.ttf", "NaN"],
         &["font", "/x.ttf", "0"],
-        &["font", "/x.ttf", "1e9"],
+        &["font", "update", "/x.ttf", "--size", "1e9"],
         &["animate", "0x1", "slide", "dx=1e30"],
         &["animate", "0x1", "spin", "duration=NaN"],
+        &["animate", "0x1", "dance"],
+        &["animate", "0x1ffffffff", "spin"],
         &["set", "open", "pop", "from=-1"],
+        &["set", "lunch", "pop"],
+        &["set", "close", "drain", "notakv"],
+        &["unredir", "nope"],
+        &["fps", "auto", "nope"],
     ] {
-        assert!(matches!(parse(args), Err(Exit::Usage(_))), "{args:?}");
+        assert_eq!(refusal(args).code, Code::InvalidArgument, "{args:?}");
     }
-    // Lines are fine: the compositor lays them out.
-    assert!(matches!(cmd(&["notify", "a\nb", "0"]), Command::Notify { timeout_ms: Some(0), .. }));
+    assert_eq!(refusal(&["notify", &"x".repeat(5000)]).code, Code::InvalidArgument);
 }
 
 #[test]
-fn printable_defuses_escapes() {
-    assert_eq!(printable("a\x1b]0;x\x07 é"), "a\u{fffd}]0;x\u{fffd} é");
+fn messages_stay_on_one_safe_line() {
+    let toml = "parsing config /x: TOML parse error at line 3, column 5\n  |\n3 | foo = \x1b[31m\n  |     ^\nstring values must be quoted\n";
+    let e = Error::usage(toml, "ricomctl --help");
+    assert_eq!(e.message, "parsing config /x: TOML parse error at line 3, column 5 string values must be quoted");
+    assert_eq!(Error::usage("a\x1b[31mb", "").message, "a\u{fffd}[31mb");
+}
+
+#[test]
+fn mode_follows_flag_then_agent_then_terminal() {
+    let none: &[(&str, &str)] = &[];
+    let json = Mode::Machine(Format::Json);
+    for (format, color, env, tty, want) in [
+        (None, None, none, true, Mode::Human),
+        (None, None, none, false, json),
+        (Some(Format::Csv), None, &[("AI_AGENT", "1")][..], true, Mode::Machine(Format::Csv)),
+        // Agents describe themselves; the value is not 1.
+        (None, None, &[("AI_AGENT", "claude-code_2-1-218_agent")], true, json),
+        (None, None, &[("AGENT", "x")], true, json),
+        (None, None, &[("CI", "true")], true, json),
+        (None, None, &[("CI", "false")], true, Mode::Human),
+        (None, None, &[("AI_AGENT", "")], true, Mode::Human),
+        (None, None, &[("CLAUDECODE", "1")], true, Mode::Human),
+        (None, Some(When::Always), none, false, Mode::Human),
+        (None, Some(When::Never), &[("FORCE_COLOR", "1")], false, json),
+        (None, None, &[("FORCE_COLOR", "1")], false, Mode::Human),
+        (None, Some(When::Always), &[("AI_AGENT", "x")], false, json),
+    ] {
+        assert_eq!(mode::mode(format, color, &lookup(env), tty), want, "{format:?} {color:?} {env:?} {tty}");
+    }
+}
+
+fn lookup<'a>(env: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    |name| env.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+}
+
+#[test]
+fn color_precedence() {
+    for (when, env, tty, want) in [
+        (None, &[][..], true, true),
+        (None, &[], false, false),
+        (None, &[("NO_COLOR", "1")], true, false),
+        (None, &[("NO_COLOR", "")], true, true),
+        (None, &[("NO_COLOR", "1"), ("FORCE_COLOR", "1")], false, true),
+        (Some(When::Always), &[("NO_COLOR", "1")], false, true),
+        (Some(When::Never), &[("FORCE_COLOR", "1")], true, false),
+        (None, &[("TERM", "dumb")], true, false),
+        (None, &[("CLICOLOR", "0")], true, false),
+    ] {
+        assert_eq!(mode::color(when, &lookup(env), tty), want, "{when:?} {env:?} {tty}");
+    }
+}
+
+#[test]
+fn accessible_mode_precedence() {
+    let on = |args: &[&str], env: &[(&str, &str)]| {
+        mode::accessible(&parse(args).expect("a valid command").global, &lookup(env)).0
+    };
+    assert!(!on(&["list"], &[]));
+    assert!(on(&["list", "--accessible"], &[("SPACECRAFT_A11Y", "0")]));
+    assert!(!on(&["list", "--no-accessible"], &[("SPACECRAFT_A11Y", "1")]));
+    assert!(on(&["list"], &[("SPACECRAFT_A11Y", "1")]));
+    assert!(!on(&["list"], &[("SPACECRAFT_A11Y", "0"), ("TERM", "dumb")]));
+    assert!(on(&["list"], &[("TERM", "dumb")]));
+    assert!(on(&["list"], &[("GTK_MODULES", "gail:atk-bridge")]));
+    assert!(!on(&["list"], &[("NO_COLOR", "1")]));
+}
+
+fn window(title: &str) -> Window {
+    Window::from(proto::WinInfo {
+        id: 0x1a00007,
+        class: "kitty".into(),
+        instance: "kitty".into(),
+        window_type: "normal".into(),
+        title: title.into(),
+        mapped: true,
+        x: 1,
+        y: -2,
+        width: 640,
+        height: 480,
+        opacity: 0.9,
+        closing: false,
+        anim: Some(Box::default()),
+    })
+}
+
+fn status() -> Compositor {
+    Compositor::from(proto::Status {
+        version: "0.1.0".into(),
+        build: String::new(),
+        protocol: 10,
+        fps_visible: true,
+        fps_auto_move: false,
+        unredir: true,
+        compositing: true,
+        font_path: "/x.ttf".into(),
+        font_size: 1.2,
+        font_loaded: true,
+        osd_enabled: true,
+        osd_visible: false,
+    })
+}
+
+fn transition() -> Transition {
+    Transition::from(proto::AnimInfo {
+        event: "open".into(),
+        effect: "slide".into(),
+        params: pairs(&[("duration", "0.2"), ("edge", "left"), ("odd", "inf")]),
+        default_effect: "fade".into(),
+        default_params: vec![],
+    })
+}
+
+#[test]
+fn field_names_match_the_records() {
+    let keys = |data: &serde_json::Value| {
+        let record = data.get(0).unwrap_or(data).as_object().expect("a record").clone();
+        record.keys().cloned().collect::<Vec<_>>()
+    };
+    let mut listed = window("a");
+    listed.transitions = None;
+    for (action, answer) in [
+        (Action::CompositorGet { toast: false }, Answer::Compositor(Box::new(status()))),
+        (Action::WindowList, Answer::Windows(vec![listed])),
+        (Action::WindowGet(1), Answer::Window(Box::new(window("a")))),
+        (Action::TransitionList, Answer::Transitions(vec![transition()])),
+        (Action::EffectList, Answer::Effects(record::effects())),
+    ] {
+        assert_eq!(keys(&answer.data(&[])), record::fields(&action), "{action:?}");
+    }
+}
+
+#[test]
+fn numbers_stay_numbers() {
+    let data = Answer::Transitions(vec![transition()]).data(&[]);
+    assert_eq!(data[0]["params"], json!({ "duration": 0.2, "edge": "left", "odd": "inf" }));
+    assert_eq!(json!(status())["font_size"].to_string(), "1.2");
+}
+
+#[test]
+fn machine_formats() {
+    let answer = Answer::Windows(vec![window("say \"hi\", no: 1"), window("b")]);
+    let fields = ["id".to_string(), "title".to_string()];
+    let data = answer.data(&fields);
+    let text = |format| output::machine(format, "ricomctl window list", &data, &["id", "title"]);
+
+    let json: serde_json::Value = serde_json::from_str(&text(Format::Json)).expect("one JSON document");
+    assert_eq!(json["data"][1], json!({ "id": 0x1a00007, "title": "b" }));
+    assert_eq!(json["metadata"]["command"], "ricomctl window list");
+    let stamp = json["metadata"]["timestamp"].as_str().expect("a timestamp");
+    assert!(stamp.len() == 20 && stamp.ends_with('Z') && stamp.as_bytes()[10] == b'T', "{stamp}");
+
+    assert_eq!(text(Format::Jsonl), "{\"id\":27262983,\"title\":\"say \\\"hi\\\", no: 1\"}\n{\"id\":27262983,\"title\":\"b\"}\n");
+    assert_eq!(text(Format::Csv), "id,title\r\n27262983,\"say \"\"hi\"\", no: 1\"\r\n27262983,b\r\n");
+    let yaml = text(Format::Yaml);
+    assert!(yaml.starts_with("metadata:\n  tool: \"ricomctl\"\n"), "{yaml}");
+    assert!(yaml.ends_with("data:\n  -\n    id: 27262983\n    title: \"say \\\"hi\\\", no: 1\"\n  -\n    id: 27262983\n    title: \"b\"\n"), "{yaml}");
+
+    assert_eq!(output::print0(&data, "title"), "say \"hi\", no: 1\0b\0");
+    let none = Answer::Windows(vec![]).data(&fields);
+    assert_eq!(output::machine(Format::Csv, "", &none, &["id"]), "id\r\n");
+    assert!(output::machine(Format::Yaml, "", &none, &[]).ends_with("data: []\n"));
+}
+
+/// A title comes from another program, even a web page. Nothing it holds may reach the
+/// terminal as a command, whatever the format.
+#[test]
+fn titles_cannot_control_the_terminal() {
+    let hostile = "a\x1b]0;x\x07\u{9b}31m\r\nb";
+    let answer = Answer::Windows(vec![window(hostile)]);
+    let data = answer.data(&[]);
+    let raw = |text: &str, allowed: &[char]| text.contains(|c: char| c.is_control() && !allowed.contains(&c));
+    for format in [Format::Json, Format::Jsonl, Format::Yaml, Format::Csv] {
+        let text = output::machine(format, "", &data, &["title"]);
+        assert!(!raw(&text, if format == Format::Csv { &['\r', '\n'] } else { &['\n'] }), "{format:?}: {text:?}");
+    }
+    for text in [output::human(&answer, false), output::lines(&data)] {
+        assert!(!raw(&text, &['\n']), "{text:?}");
+    }
+    assert!(!raw(&output::print0(&data, "title"), &['\0']));
+    // JSON keeps it all, only escaped.
+    let line = output::machine(Format::Jsonl, "", &data, &[]);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&line).expect("JSON")["title"], hostile);
+}
+
+#[test]
+fn text_for_people() {
+    let windows = Answer::Windows(vec![window("shell")]);
+    let table = output::human(&windows, false);
+    assert!(table.starts_with("ID ") && table.contains("0x1a00007") && table.contains("640x480+1+-2"), "{table}");
+    assert!(output::human(&windows, true).starts_with("\x1b[1mID"));
+    assert_eq!(output::human(&Answer::Windows(vec![]), false), "(no windows)\n");
+    assert!(output::human(&Answer::Compositor(Box::new(status())), false).contains("Font:     /x.ttf at size 1.2\n"));
+    let transitions = output::human(&Answer::Transitions(vec![transition()]), false);
+    assert!(transitions.contains("slide  duration=0.2 edge=left odd=inf"), "{transitions}");
+}
+
+/// Read aloud, a table is noise, and so is a drawing.
+#[test]
+fn accessible_text_has_no_tables_or_drawings() {
+    let data = Answer::Windows(vec![window("shell"), window("")]).data(&["title".into(), "mapped".into()]);
+    assert_eq!(output::lines(&data), "1 of 2\ntitle: shell\nmapped: yes\n\n2 of 2\ntitle: none\nmapped: yes\n");
+    let effects = output::lines(&Answer::Effects(record::effects()).data(&[]));
+    assert!(!effects.contains(['┌', '│', '╲', '{', '[']), "{effects}");
+    assert!(effects.contains("name degrees, description rotation in degrees"), "{effects}");
 }
