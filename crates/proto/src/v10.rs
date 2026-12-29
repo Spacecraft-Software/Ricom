@@ -89,6 +89,8 @@ impl Form {
     pub fn encode(self, outcome: Result<Reply, Failure>) -> Vec<u8> {
         crate::encode(&match (self, outcome) {
             (_, Ok(reply)) => Response::Done(reply),
+            // Version 9 only logged this one, and its clients still expect `ok`.
+            (Form::V9, Err(Failure { code: ErrorCode::InvalidConfig, .. })) => Response::Done(Reply::Ok),
             (Form::V9, Err(error)) => Response::Done(Reply::Error(error.message)),
             (Form::V10, Err(error)) => Response::Failed { error },
         })

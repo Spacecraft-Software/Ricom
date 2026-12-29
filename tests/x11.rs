@@ -444,6 +444,7 @@ fn ricomctl_reads_and_changes_a_running_ricom() {
     std::fs::write(s.dir.join("ricom.toml"), "unredir = false\nbackground = 3\n").expect("write config");
     let (exit, json) = s.ricomctl(&["config", "apply"]);
     assert_eq!((exit, &json["error"]["code"]), (1, &"INVALID_CONFIG".into()), "{json}");
+    assert_eq!(s.request(r#""reload""#), "\"ok\"\n", "version 9 keeps its reply");
     assert_eq!(s.status(r#""status""#).unredir, before.unredir);
 
     assert_eq!(data(&["compositor", "quit"])["was_running"], true);
