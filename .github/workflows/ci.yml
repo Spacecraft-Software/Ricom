@@ -30,7 +30,8 @@ jobs:
         toolchain: [stable, nightly]
     # Linux is the one platform ricom supports, and a stock image is enough to
     # build: x11rb is pure Rust and EGL/Xlib are dlopen'd at runtime. Only the
-    # ignored-by-default tests in tests/x11.rs need more, an Xvfb.
+    # ignored-by-default tests in tests/x11.rs need more: an Xvfb, and
+    # a software EGL for the GL ones.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -54,5 +55,5 @@ jobs:
       # plain `cargo test` runs.
       - run: cargo test --workspace
       # ricom against a real X server.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1-mesa-dri libx11-6
       - run: cargo test --test x11 -- --ignored

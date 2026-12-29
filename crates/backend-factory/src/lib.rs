@@ -9,7 +9,7 @@
 //! [`Backend`] trait. Constructors take `window: u32` (an X id), so this crate needs no
 //! x11rb dependency.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use backend::{Backend, RenderParams};
 use backend_gl::GlBackend;
 use backend_xrender::XrenderBackend;
@@ -43,7 +43,13 @@ pub fn render_params(cfg: &Config) -> RenderParams {
 /// match arm here.
 pub fn make_backend(config: &Config, window: u32, visual: u32) -> Result<Box<dyn Backend>> {
     match config.backend {
-        BackendKind::Gl => Ok(Box::new(GlBackend::new(window, visual, render_params(config))?)),
+        BackendKind::Gl => {
+            let gl = GlBackend::new(window, visual, render_params(config))?;
+            if !gl.can_draw_windows() {
+                bail!("the EGL driver lacks EGL_KHR_image_pixmap, so it cannot draw windows; use the xrender backend");
+            }
+            Ok(Box::new(gl))
+        }
         BackendKind::Xrender => {
             Ok(Box::new(XrenderBackend::new(window, visual, render_params(config))?))
         }

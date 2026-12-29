@@ -11,12 +11,10 @@
 //! GL and EGL are C APIs, so nearly every call here is `unsafe`. The `SAFETY` comments rely on
 //! these rules:
 //!
-//! - **The context is current.** [`GlBackend::new`] makes its context current, and only `Drop`
-//!   releases it. The raw Xlib pointer makes [`GlBackend`] neither `Send` nor `Sync`, so it stays
-//!   on that thread. Private functions that take a `glow::Context` are called only from there.
-//! - **One context at a time.** On the thread of a live [`GlBackend`], do not create a second one
-//!   or call [`first_light`]: either replaces the current context. **Nothing enforces this.** It
-//!   holds because ricom makes one backend per process, and runs [`first_light`] on its own.
+//! - **The context is current.** [`GlBackend::new`] makes its context current. Another backend, or
+//!   [`first_light`], can replace it, so every public method that uses GL calls `ensure_current`
+//!   first. The raw Xlib pointer makes [`GlBackend`] neither `Send` nor `Sync`, so it stays on its
+//!   thread. Private functions that use GL are called only from those methods and from `new`.
 //! - **GL checks its own arguments.** A bad name, size or enum is a GL error. What GL cannot check
 //!   is the memory behind a pointer, so the comments account for every slice and vertex range.
 //! - **A missing GL function panics** inside glow. It is never called through a null pointer.
@@ -40,6 +38,8 @@ type ImageTargetTexture2DOes = unsafe extern "system" fn(target: u32, image: *co
 const EGL_NATIVE_PIXMAP_KHR: egl::Enum = 0x30B0;
 /// `EGL_BUFFER_AGE_EXT` (from EGL_EXT_buffer_age) — queried per frame for partial repaint.
 const EGL_BUFFER_AGE_EXT: egl::Int = 0x313D;
+/// `EGL_PLATFORM_X11_KHR` (from EGL_KHR_platform_x11).
+const EGL_PLATFORM_X11_KHR: egl::Enum = 0x31D5;
 
 
 /// How many recent per-composite render times the HUD graph keeps.
@@ -446,6 +446,21 @@ void main() {
 }
 "#;
 
+/// The EGL display for an Xlib display. The platform is named, not left to `eglGetDisplay` to
+/// guess: `EGL_PLATFORM` can make that take the pointer for another kind of display.
+///
+/// # Safety
+///
+/// `xdisplay` must be an open Xlib display that stays open until the result is terminated.
+unsafe fn x11_display(
+    egl: &egl::DynamicInstance<egl::EGL1_5>,
+    xdisplay: *mut x11_dl::xlib::Display,
+) -> Result<egl::Display> {
+    // SAFETY: the X11 platform takes an Xlib display, which the caller vouches for.
+    unsafe { egl.get_platform_display(EGL_PLATFORM_X11_KHR, xdisplay as egl::NativeDisplayType, &[egl::ATTRIB_NONE]) }
+        .map_err(|e| anyhow!("eglGetPlatformDisplay(X11): {e:?}"))
+}
+
 fn load_glow(egl: &egl::DynamicInstance<egl::EGL1_5>) -> glow::Context {
     // SAFETY: both callers have just made the context current on this thread, which glow needs
     // because it reads `GL_VERSION` straight away. The pointers come from `eglGetProcAddress` for
@@ -507,10 +522,8 @@ pub fn first_light() -> Result<GlInfo> {
     let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
         .map_err(|e| anyhow!("load libEGL.so.1 (>=1.5): {e}"))?;
     // SAFETY: `xdisplay` is the open Xlib display checked above, and is closed only after
-    // `eglTerminate`. EGL has to take it for an X11 display, which it does unless `EGL_PLATFORM`
-    // names another one.
-    let display = unsafe { egl.get_display(xdisplay as egl::NativeDisplayType) }
-        .ok_or_else(|| anyhow!("eglGetDisplay returned no display"))?;
+    // `eglTerminate`.
+    let display = unsafe { x11_display(&egl, xdisplay) }?;
     let (major, minor) = egl.initialize(display).map_err(|e| anyhow!("eglInitialize: {e:?}"))?;
     tracing::info!("EGL {major}.{minor} initialised");
     egl.bind_api(egl::OPENGL_API).map_err(|e| anyhow!("eglBindAPI: {e:?}"))?;
@@ -589,6 +602,8 @@ pub struct GlBackend {
     surface: egl::Surface,
     /// Whether `EGL_EXT_buffer_age` is available (enables damage-based partial repaint).
     buffer_age_supported: bool,
+    /// Whether EGL can make an image of an X pixmap, without which no window can be drawn.
+    pixmap_images_supported: bool,
     context: egl::Context,
     gl: glow::Context,
     program: glow::NativeProgram,
@@ -731,11 +746,9 @@ impl GlBackend {
         // program must.
         let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
             .map_err(|e| anyhow!("load libEGL.so.1 (>=1.5): {e}"))?;
-        // SAFETY: `xdisplay` is the open Xlib display checked above, and `Drop` closes it only
-        // after `eglTerminate`. EGL has to take it for an X11 display, which it does unless
-        // `EGL_PLATFORM` names another one.
-        let display = unsafe { egl.get_display(xdisplay as egl::NativeDisplayType) }
-            .ok_or_else(|| anyhow!("eglGetDisplay returned no display"))?;
+        // SAFETY: `xdisplay` is the open Xlib display checked above, and `Drop` closes it
+        // only after `eglTerminate`.
+        let display = unsafe { x11_display(&egl, xdisplay) }?;
         let (major, minor) = egl.initialize(display).map_err(|e| anyhow!("eglInitialize: {e:?}"))?;
         tracing::info!("EGL {major}.{minor} initialised (window backend)");
         egl.bind_api(egl::OPENGL_API).map_err(|e| anyhow!("eglBindAPI: {e:?}"))?;
@@ -771,25 +784,32 @@ impl GlBackend {
             .map_err(|e| anyhow!("eglMakeCurrent: {e:?}"))?;
         let _ = egl.swap_interval(display, 1); // vsync
         // EGL_EXT_buffer_age lets us repaint only the damaged region each frame.
-        let buffer_age_supported = egl
+        let extensions = egl
             .query_string(Some(display), egl::EXTENSIONS)
-            .map(|s| s.to_string_lossy().contains("EGL_EXT_buffer_age"))
-            .unwrap_or(false);
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let has = |name| extensions.split_ascii_whitespace().any(|e| e == name);
+        let buffer_age_supported = has("EGL_EXT_buffer_age");
+        // EGL_KHR_image is the older extension that includes the pixmap one.
+        let pixmap_images_supported = has("EGL_KHR_image_pixmap") || has("EGL_KHR_image");
         tracing::info!(buffer_age = buffer_age_supported, "EGL surface ready");
 
         let gl = load_glow(&egl);
         // SAFETY: the context was made current on this thread above.
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
 
-        // glEGLImageTargetTexture2DOES (texture-from-EGLImage).
+        // glEGLImageTargetTexture2DOES (texture-from-EGLImage). The pointer alone proves nothing:
+        // EGL may return one for any name at all.
+        if !gl.supported_extensions().contains("GL_OES_EGL_image") {
+            bail!("the GL driver lacks GL_OES_EGL_image; use the xrender backend");
+        }
         let image_target: ImageTargetTexture2DOes = {
             let f = egl
                 .get_proc_address("glEGLImageTargetTexture2DOES")
                 .ok_or_else(|| anyhow!("glEGLImageTargetTexture2DOES unavailable"))?;
-            // SAFETY: both types are pointers to `extern "system"` functions, so they have the
-            // same size, and the target type is the signature GL_OES_EGL_image gives this
-            // function. The pointer is not null, but EGL may return one for a function the driver
-            // lacks; the extension is not checked.
+            // SAFETY: both types are pointers to `extern "system"` functions, so they have the same
+            // size. The driver has GL_OES_EGL_image (checked above), which defines this function
+            // with the target type's signature.
             unsafe { std::mem::transmute::<_, ImageTargetTexture2DOes>(f) }
         };
 
@@ -1053,7 +1073,7 @@ impl GlBackend {
         tracing::info!(%renderer, window, "GL window backend ready (blit + shadow + blur + text + solid programs loaded)");
 
         Ok(GlBackend {
-            xlib, xdisplay, egl, display, surface, buffer_age_supported, context, gl,
+            xlib, xdisplay, egl, display, surface, buffer_age_supported, pixmap_images_supported, context, gl,
             program, vao, u_rect, u_screen, u_tex, u_opacity, u_corner,
             mesh_program, mesh_vao, mesh_vbo, mesh_index_count, m_screen, m_tex, m_opacity,
             shadow_program, s_rect, s_screen, s_inner, s_shadow, s_corner,
@@ -1077,6 +1097,24 @@ impl GlBackend {
         })
     }
 
+    /// Whether this driver can draw windows, and not only clear the screen.
+    pub fn can_draw_windows(&self) -> bool {
+        self.pixmap_images_supported
+    }
+
+    /// Make this backend's context the current one, if another has replaced it. Called first by
+    /// every public method that uses GL.
+    fn ensure_current(&self) -> Result<()> {
+        if self.egl.get_current_context() == Some(self.context)
+            && self.egl.get_current_display() == Some(self.display)
+        {
+            return Ok(());
+        }
+        self.egl
+            .make_current(self.display, Some(self.surface), Some(self.surface), Some(self.context))
+            .map_err(|e| anyhow!("eglMakeCurrent: {e:?}"))
+    }
+
     /// Swap in new render parameters (shadow size/strength, background) — used on
     /// config reload. Takes effect on the next `present_windows`.
     pub fn set_render_params(&mut self, render: RenderParams) {
@@ -1087,9 +1125,12 @@ impl GlBackend {
     /// multiplier `size`. An empty, unreadable, or unparsable path **disables**
     /// on-screen text (`self.text = None`) rather than erroring — the compositor
     /// keeps running, just draws no HUD/OSD/notify text. Called at startup and on
-    /// config reload; requires the backend's GL context to be current (it is on the
-    /// single compositor thread).
+    /// config reload.
     pub fn set_font(&mut self, path: &str, size: f32) {
+        if let Err(e) = self.ensure_current() {
+            tracing::warn!(path, "font not changed: {e}");
+            return;
+        }
         self.font_size = if size > 0.0 { size } else { 1.0 };
         let next = if path.is_empty() {
             tracing::info!("font path empty — on-screen text disabled");
@@ -1126,6 +1167,7 @@ impl GlBackend {
 
     /// Clear the surface to a colour and present.
     pub fn clear_present(&self, r: f32, g: f32, b: f32, a: f32) -> Result<()> {
+        self.ensure_current()?;
         // SAFETY: the context is current (crate docs), and neither call takes a pointer.
         unsafe {
             self.gl.clear_color(r, g, b, a);
@@ -1601,6 +1643,7 @@ impl GlBackend {
         clear: &[region::Rect],
     ) -> Result<()> {
         tracing::trace!(items = items.len(), screen_w, screen_h, "present");
+        self.ensure_current()?;
         // Collect the render time measured ~2 frames ago, then time this composite.
         self.collect_render_time();
         let timer = self.gpu_timers[self.timer_slot.get()];
