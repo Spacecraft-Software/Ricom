@@ -1670,6 +1670,7 @@ impl App {
         // Keep the in-memory config current so a later Reload/SIGHUP reverts to the file.
         self.config.font.path = path.clone();
         self.config.font.size = sz;
+        self.damage_full(); // text already on screen changes even if no ack is shown
         if path.is_empty() {
             return Ok(proto::Reply::Text("on-screen text disabled".into()));
         }

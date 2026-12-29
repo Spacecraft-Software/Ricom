@@ -409,6 +409,34 @@ fn font_that_cannot_be_used_keeps_the_current_one() {
 }
 
 #[test]
+#[ignore = "needs Xvfb and a font"]
+fn font_change_redraws_text_already_on_screen() {
+    let s = Server::start("font-redraw");
+    let _ricom = s.ricom();
+    let screen = || {
+        let (w, h) = SCREEN;
+        s.conn.get_image(ImageFormat::Z_PIXMAP, s.root, 0, 0, w, h, u32::MAX).expect("send").reply().expect("image").data
+    };
+    let font = |size: &str| format!(r#"{{"font":{{"path":{:?},"size":{size}}}}}"#, test_font());
+    let blank = screen();
+    s.control(&font("1.0"));
+    s.control(r#"{"fps":{"enable":true}}"#);
+    std::thread::sleep(SETTLE);
+    let small = screen();
+    assert!(small != blank, "the HUD must show");
+    std::thread::sleep(SETTLE);
+    assert!(screen() == small, "nothing else may redraw the idle screen");
+
+    // No message is shown and nothing else changes, so the command itself must redraw.
+    s.control(&font("2.0"));
+    let deadline = Instant::now() + TIMEOUT;
+    while screen() == small {
+        assert!(Instant::now() < deadline, "the HUD still shows the old font");
+        std::thread::sleep(POLL);
+    }
+}
+
+#[test]
 #[ignore = "needs Xvfb"]
 fn logs_go_to_stderr_without_color() {
     let s = Server::start("logs");
