@@ -328,9 +328,10 @@ fn squash_rect(rect: [f32; 4], factor: f32) -> [f32; 4] {
 
 /// One compositable window for [`App::composite`]: quad, optional wobble mesh,
 /// optional burn, always-on-top flag (from the `above` rule), optional spin
-/// angle (radians), ripple / wave / drain params, and the window's id.
+/// angle (radians), ripple / wave / drain params, the window's id, and whether its pixels
+/// carry alpha.
 type CompositeItem =
-    (Quad, Option<Vec<[f32; 4]>>, Option<Burn>, bool, Option<f32>, Option<RippleParams>, Option<WaveParams>, Option<DrainParams>, WindowId);
+    (Quad, Option<Vec<[f32; 4]>>, Option<Burn>, bool, Option<f32>, Option<RippleParams>, Option<WaveParams>, Option<DrainParams>, WindowId, bool);
 
 /// The windows painted over `id` in a frame whose rects overlap its own — what a
 /// window going out stays under while it plays out ([`lift_closing`]). `painted` runs
@@ -738,6 +739,12 @@ pub struct App {
     pub x: XConn,
     windows: WindowStack,
     overlay: Window,
+    /// The window that owns the compositing-manager selection for us. Losing the
+    /// selection means another compositor has taken over.
+    cm_owner: Window,
+    /// Why the event loop has to end other than by request: the X connection broke, or
+    /// another compositor took over. `run` returns it once the teardown is done.
+    fatal: Option<anyhow::Error>,
     backend: Option<Box<dyn Backend>>,
     /// What the active backend can render (cached from `backend.caps()` at build).
     /// `session` gates shader-only effects to fade when a cap is missing.
@@ -932,6 +939,8 @@ impl App {
             x,
             windows: WindowStack::new(),
             overlay: 0,
+            cm_owner: x11rb::NONE,
+            fatal: None,
             backend: None,
             caps: BackendCaps::all(), // replaced with the real caps when the backend is built
             gfx: HashMap::new(),
@@ -1139,7 +1148,7 @@ impl App {
     /// run the compositing event loop until the process is killed.
     pub fn run(&mut self) -> Result<()> {
         log_config_warnings(&self.config);
-        self.x.become_cm()?;
+        self.cm_owner = self.x.become_cm()?;
         self.x.select_root_events()?;
         self.x.select_screen_change()?;
         self.grab_fps_hotkey();
@@ -1169,6 +1178,7 @@ impl App {
             self.windows.add_top(Win::new(
                 w.window, w.x, w.y, w.width, w.height, w.border_width, false, w.mapped,
             ));
+            self.windows.set_has_alpha(w.window, w.has_alpha);
             let _ = self.x.select_window_events(w.window);
             // A reparenting WM's frame: identity + opacity come from its client. A managed
             // window that is unmapped now is hidden (another workspace, minimised), so
@@ -1309,26 +1319,41 @@ impl App {
         // inside x11rb that will never re-trigger the fd watch. Drain them (and
         // repaint) before blocking so we don't start out stalled.
         self.drain_x_events();
-        if self.dirty {
+        if self.dirty && self.fatal.is_none() {
             self.composite();
             self.dirty = false;
         }
 
         // One composite per loop iteration, after all sources (X events, fade
         // ticks) have run — coalesces every trigger into a single vsync-paced repaint.
-        event_loop
-            .run(None, self, |app| {
-                if app.dirty {
-                    app.composite();
-                    app.dirty = false;
-                }
-            })
-            .context("event loop")?;
+        // `run` clears an earlier stop request, so don't enter it if setup already failed.
+        if self.fatal.is_none() {
+            event_loop
+                .run(None, self, |app| {
+                    if app.dirty && app.fatal.is_none() {
+                        app.composite();
+                        app.dirty = false;
+                    }
+                })
+                .context("event loop")?;
+        }
 
-        // The loop returns only once a shutdown was requested (SIGTERM/SIGINT, or
-        // `ricomctl quit` → LoopSignal::stop()). Run the single teardown path.
+        // The loop returns once a shutdown was requested (SIGTERM/SIGINT, or
+        // `ricomctl quit` → LoopSignal::stop()) or `fail` ended it. Run the single
+        // teardown path either way.
         self.teardown();
-        Ok(())
+        self.fatal.take().map_or(Ok(()), Err)
+    }
+
+    /// End the event loop because of `why`, which `run` then returns. The first reason
+    /// stands: what follows a broken connection is only its aftermath.
+    fn fail(&mut self, why: anyhow::Error) {
+        if self.fatal.is_none() {
+            self.fatal = Some(why);
+        }
+        if let Some(s) = self.loop_signal.as_ref() {
+            s.stop();
+        }
     }
 
     /// Tear the compositor down in reverse of `run()` setup — best-effort and
@@ -2778,6 +2803,7 @@ impl App {
                     wave,
                     drain,
                     w.id,
+                    w.has_alpha,
                 ));
             }
         }
@@ -2810,7 +2836,7 @@ impl App {
         let sr = self.config.shadow.radius as i32;
         let mut covered = Region::new();
         let mut draws: Vec<WindowDraw> = Vec::with_capacity(items.len());
-        for (q, mesh, burn, _above, spin, ripple, wave, drain, _) in items.iter().rev() {
+        for (q, mesh, burn, _above, spin, ripple, wave, drain, _, has_alpha) in items.iter().rev() {
             let rect = Rect::from_xywh(q.x, q.y, q.w, q.h);
             // Footprint = the area the window might touch this frame. A spinner
             // sweeps its rotated bounding box; a wobbler can deform outside its rect
@@ -2843,8 +2869,9 @@ impl App {
             // Opaque windows occlude what's below: a square one covers its whole
             // rect; a rounded one covers all but its (transparent) corner squares.
             // A wobbling window is *deforming*, so it never occludes (its rect is
-            // unreliable) — draw everything beneath it.
-            if mesh.is_none() && burn.is_none() && spin.is_none() && ripple.is_none() && wave.is_none() && drain.is_none() && q.opacity >= 1.0 {
+            // unreliable) — draw everything beneath it. Nor does one whose own pixels may
+            // be see-through.
+            if !has_alpha && mesh.is_none() && burn.is_none() && spin.is_none() && ripple.is_none() && wave.is_none() && drain.is_none() && q.opacity >= 1.0 {
                 let cr = q.corner_radius as i32;
                 if cr <= 0 {
                     covered.add_rect(rect);
@@ -2956,6 +2983,11 @@ impl App {
         else {
             return false;
         };
+        // A window with an alpha channel may show what is below it (a screenshot
+        // selector, say). Bypassed, its transparent parts would be black.
+        if top.has_alpha {
+            return false;
+        }
         // A per-window rule can force this window to stay composited (no bypass).
         if self.resolve_rules(top.id).unredir == Some(false) {
             return false;
@@ -3049,7 +3081,9 @@ impl App {
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        tracing::error!("X connection error: {e}");
+                        // Nothing more can arrive or be drawn, and the dead socket stays
+                        // readable: carrying on would spin on this error forever.
+                        self.fail(anyhow::Error::new(e).context("lost the X connection"));
                         return;
                     }
                 }
@@ -3178,6 +3212,10 @@ impl App {
                 if self.x.is_input_only(e.window).unwrap_or(false) {
                     return;
                 }
+                // Settle this before anything decides on occlusion or bypass. A window that
+                // is already gone gets no pixmap, so the fallback is never drawn.
+                let has_alpha = self.x.has_alpha(e.window).unwrap_or(false);
+                self.windows.set_has_alpha(e.window, has_alpha);
                 // Unmapped earlier in this same batch: it never left the screen, so
                 // neither that unmap nor this map plays an effect.
                 let before = self.pending_unmaps.len();
@@ -3411,6 +3449,9 @@ impl App {
                     let new = self.focused_top_level();
                     self.set_active_window(new);
                 }
+            }
+            Event::SelectionClear(e) if e.owner == self.cm_owner => {
+                self.fail(anyhow::anyhow!("another compositing manager took over"));
             }
             Event::DamageNotify(e) => {
                 tracing::trace!(damage = e.damage, "damage");

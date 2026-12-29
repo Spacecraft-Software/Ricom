@@ -109,6 +109,9 @@ pub struct Win {
     /// its next map is a *show*, not an *open*. Set by [`WindowStack::mark_hidden`],
     /// cleared by that next map ([`WindowStack::set_mapped`]).
     pub hidden: bool,
+    /// The window's pixels carry their own alpha channel, so it may be see-through
+    /// anywhere, whatever its whole-window opacity: it never hides what is below it.
+    pub has_alpha: bool,
 }
 
 impl Win {
@@ -146,6 +149,7 @@ impl Win {
             closing: false,
             destroyed: false,
             hidden: false,
+            has_alpha: false,
         }
     }
 
@@ -221,6 +225,13 @@ impl WindowStack {
             if mapped {
                 w.hidden = false;
             }
+        }
+    }
+
+    /// Record whether window `id` has an alpha channel (see [`Win::has_alpha`]).
+    pub fn set_has_alpha(&mut self, id: WindowId, has_alpha: bool) {
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.has_alpha = has_alpha;
         }
     }
 
