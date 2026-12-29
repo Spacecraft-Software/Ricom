@@ -227,6 +227,28 @@ fn second_instance_refuses_to_start() {
 
 #[test]
 #[ignore = "needs Xvfb"]
+fn of_two_starting_together_one_refuses() {
+    let s = Server::start("together");
+    let mut pair = [("a.log", s.spawn_ricom("a.log")), ("b.log", s.spawn_ricom("b.log"))];
+    let deadline = Instant::now() + TIMEOUT;
+    while pair.iter_mut().all(|(_, p)| p.is_running()) {
+        assert!(Instant::now() < deadline, "both are still running");
+        std::thread::sleep(POLL);
+    }
+    std::thread::sleep(SETTLE);
+    let mut losers = Vec::new();
+    for (log, p) in &mut pair {
+        if !p.is_running() {
+            losers.push(*log);
+        }
+    }
+    assert_eq!(losers.len(), 1, "exactly one must refuse");
+    // Refused at the door, rather than started and then displaced.
+    assert!(s.log(losers[0]).contains("already running"), "{}", s.log(losers[0]));
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
 fn exits_when_another_compositor_takes_over() {
     let s = Server::start("takeover");
     let mut ricom = s.ricom();

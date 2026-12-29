@@ -280,7 +280,20 @@ impl XConn {
     }
 
     /// Become the compositing manager by owning `_NET_WM_CM_S<screen>`.
+    ///
+    /// The server is grabbed meanwhile, so that of two compositors starting together one
+    /// sees the other and refuses, instead of both finding the selection free.
     pub fn become_cm(&self) -> Result<Window> {
+        self.conn.grab_server().context("grab_server")?;
+        let claimed = self.claim_cm_selection();
+        // Release the grab whatever the outcome: it freezes every other client.
+        self.conn.ungrab_server().context("ungrab_server")?;
+        self.conn.flush().context("flush")?;
+        claimed
+    }
+
+    /// The body of [`become_cm`](Self::become_cm), run with the server grabbed.
+    fn claim_cm_selection(&self) -> Result<Window> {
         let sel = self.atom(&format!("_NET_WM_CM_S{}", self.screen_num))?;
         // Taking the selection always succeeds, so ask first: otherwise a second
         // compositor starts beside the running one and both paint the overlay.

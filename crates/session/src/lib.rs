@@ -3077,6 +3077,9 @@ impl App {
                 match self.x.conn.poll_for_event() {
                     Ok(Some(ev)) => {
                         self.handle_event(ev);
+                        if self.fatal.is_some() {
+                            return; // on the way out: the rest of the queue is moot
+                        }
                         progressed = true;
                     }
                     Ok(None) => break,
