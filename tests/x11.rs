@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: 2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>
+// SPDX-License-Identifier: MPL-2.0
+//! ricom against a real X server: each test starts a private Xvfb, runs the built
+//! binary on it, and reads back what ends up on the screen.
+//!
+//! Ignored by default because they need `Xvfb` on `PATH`:
+//! `cargo test --test x11 -- --ignored`
+
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{
+    AtomEnum, ColormapAlloc, ConnectionExt as _, CreateWindowAux, ImageFormat, VisualClass, Window, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// How long a condition may take to come true. Generous, for loaded CI hosts: a passing
+/// test never waits it out.
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a condition is checked.
+const POLL: Duration = Duration::from_millis(50);
+/// How long a wrong state gets to show itself before a test calls the right one stable.
+/// Longer than the 0.2 s default fade.
+const SETTLE: Duration = Duration::from_millis(600);
+const SCREEN: (u16, u16) = (640, 480);
+const GREEN: u32 = 0x0000_ff00;
+/// ARGB with zero alpha: fully see-through.
+const CLEAR: u32 = 0;
+
+/// A child process that does not outlive its test.
+struct Proc(Child);
+
+impl Proc {
+    /// Wait for the process to exit by itself; `None` if it is still running at `TIMEOUT`.
+    fn exit_status(&mut self) -> Option<ExitStatus> {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if let Some(status) = self.0.try_wait().expect("wait for child") {
+                return Some(status);
+            }
+            std::thread::sleep(POLL);
+        }
+        None
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.0.try_wait().expect("wait for child").is_none()
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A private X server and a client connection to it.
+struct Server {
+    // Before `xvfb`: the client disconnects before its server is killed.
+    conn: RustConnection,
+    root: Window,
+    xvfb: Proc,
+    display: String,
+    dir: PathBuf,
+}
+
+impl Server {
+    /// Start an Xvfb on a free display. `name` keeps this test's files apart.
+    fn start(name: &str) -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::create_dir_all(&dir).expect("create test directory");
+        let mut child = Command::new("Xvfb")
+            // The server picks a free display and reports it on stdout.
+            .args(["-displayfd", "1", "-nolisten", "tcp", "-screen", "0"])
+            .arg(format!("{}x{}x24", SCREEN.0, SCREEN.1))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start Xvfb (is it on PATH?)");
+        let stdout = child.stdout.take().expect("Xvfb stdout is piped");
+        let xvfb = Proc(child);
+        let mut number = String::new();
+        BufReader::new(stdout).read_line(&mut number).expect("read the display number");
+        let display = format!(":{}", number.trim());
+        let (conn, screen) = x11rb::connect(Some(&display)).expect("connect to Xvfb");
+        let root = conn.setup().roots[screen].root;
+        Server { conn, root, xvfb, display, dir }
+    }
+
+    /// Start ricom on this server; `log` names the file its output goes to.
+    fn spawn_ricom(&self, log: &str) -> Proc {
+        let config = self.dir.join("ricom.toml");
+        std::fs::write(&config, "backend = \"xrender\"\nbackground = [0.0, 0.0, 0.5]\n").expect("write config");
+        let out = File::create(self.dir.join(log)).expect("create log");
+        let child = Command::new(env!("CARGO_BIN_EXE_ricom"))
+            .arg("--config")
+            .arg(&config)
+            .env("DISPLAY", &self.display)
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .env("RUST_LOG", "info")
+            .stderr(out.try_clone().expect("share log"))
+            .stdout(out)
+            .spawn()
+            .expect("start ricom");
+        Proc(child)
+    }
+
+    /// Start ricom and wait until it is compositing.
+    fn ricom(&self) -> Proc {
+        let ricom = self.spawn_ricom("ricom.log");
+        self.wait_for_log("ricom compositing");
+        ricom
+    }
+
+    fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.join(name)).expect("read log")
+    }
+
+    fn wait_for_log(&self, text: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.log("ricom.log").contains(text) {
+            assert!(Instant::now() < deadline, "no {text:?} in the log:\n{}", self.log("ricom.log"));
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Map a window filled with `pixel`: 32-bit ARGB if `argb`, else the root's format.
+    fn show(&self, (x, y): (i16, i16), (w, h): (u16, u16), pixel: u32, argb: bool) {
+        let c = &self.conn;
+        let win = c.generate_id().expect("window id");
+        let mut aux = CreateWindowAux::new().background_pixel(pixel).border_pixel(0);
+        let (mut depth, mut visual) = (x11rb::COPY_DEPTH_FROM_PARENT, x11rb::COPY_FROM_PARENT);
+        if argb {
+            depth = 32;
+            visual = c.setup().roots[0]
+                .allowed_depths
+                .iter()
+                .filter(|d| d.depth == depth)
+                .flat_map(|d| &d.visuals)
+                .find(|v| v.class == VisualClass::TRUE_COLOR)
+                .expect("an ARGB visual")
+                .visual_id;
+            let colormap = c.generate_id().expect("colormap id");
+            c.create_colormap(ColormapAlloc::NONE, colormap, self.root, visual).expect("create colormap");
+            aux = aux.colormap(colormap);
+        }
+        c.create_window(depth, win, self.root, x, y, w, h, 0, WindowClass::INPUT_OUTPUT, visual, &aux)
+            .expect("send CreateWindow")
+            .check()
+            .expect("create window");
+        c.map_window(win).expect("map window");
+        c.sync().expect("sync");
+    }
+
+    /// The color on the screen at `(x, y)`, as `0xRRGGBB`.
+    fn pixel(&self, x: i16, y: i16) -> u32 {
+        let image = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, self.root, x, y, 1, 1, u32::MAX)
+            .expect("send GetImage")
+            .reply()
+            .expect("read the screen");
+        let bytes: [u8; 4] = image.data[..4].try_into().expect("a 32-bit pixel");
+        u32::from_le_bytes(bytes) & 0x00ff_ffff
+    }
+
+    fn wait_for_pixel(&self, (x, y): (i16, i16), want: u32) {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.pixel(x, y) != want {
+            assert!(Instant::now() < deadline, "want {want:06x} at {x},{y}, got {:06x}", self.pixel(x, y));
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn transparent_window_shows_what_is_below() {
+    let s = Server::start("transparent");
+    let _ricom = s.ricom();
+    s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    s.show((200, 200), (100, 100), CLEAR, true);
+    std::thread::sleep(SETTLE);
+    assert_eq!(s.pixel(250, 250), GREEN, "the window below must show through");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn fullscreen_transparent_window_stays_composited() {
+    let s = Server::start("fullscreen-transparent");
+    let _ricom = s.ricom();
+    s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    s.show((0, 0), SCREEN, CLEAR, true);
+    std::thread::sleep(SETTLE);
+    assert_eq!(s.pixel(250, 250), GREEN, "the window below must show through");
+    assert!(!s.log("ricom.log").contains("fullscreen bypass"));
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn fullscreen_opaque_window_is_bypassed() {
+    let s = Server::start("fullscreen-opaque");
+    let _ricom = s.ricom();
+    s.show((0, 0), SCREEN, GREEN, false);
+    s.wait_for_log("fullscreen bypass");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn second_instance_refuses_to_start() {
+    let s = Server::start("second");
+    let mut first = s.ricom();
+    let mut second = s.spawn_ricom("second.log");
+    let status = second.exit_status().expect("the second instance must exit");
+    assert!(!status.success());
+    assert!(s.log("second.log").contains("already running"), "{}", s.log("second.log"));
+    assert!(first.is_running(), "the first instance must be left alone");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn exits_when_another_compositor_takes_over() {
+    let s = Server::start("takeover");
+    let mut ricom = s.ricom();
+    let atom = s.conn.intern_atom(false, b"_NET_WM_CM_S0").expect("send InternAtom").reply().expect("atom").atom;
+    let owner = s.conn.generate_id().expect("window id");
+    s.conn
+        .create_window(0, owner, s.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())
+        .expect("create owner");
+    s.conn.set_selection_owner(owner, atom, x11rb::CURRENT_TIME).expect("take the selection");
+    s.conn.sync().expect("sync");
+    assert!(!ricom.exit_status().expect("ricom must exit").success());
+    // A property round trip proves the server outlived it.
+    s.conn.get_property(false, s.root, atom, AtomEnum::ANY, 0, 0).expect("send").reply().expect("server is up");
+}
+
+#[test]
+#[ignore = "needs Xvfb"]
+fn exits_when_the_x_server_goes_away() {
+    let mut s = Server::start("server-gone");
+    let mut ricom = s.ricom();
+    s.xvfb.0.kill().expect("kill Xvfb");
+    assert!(!ricom.exit_status().expect("ricom must exit").success());
+    let log = s.log("ricom.log");
+    assert!(log.contains("lost the X connection"), "{log}");
+    assert!(log.lines().count() < 100, "must not flood the log: {} lines", log.lines().count());
+}
