@@ -1,0 +1,85 @@
+<!--
+SPDX-FileCopyrightText: 2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>
+SPDX-License-Identifier: MPL-2.0
+-->
+
+# AGENTS.md — ricom
+
+Context for coding agents, and the only such file here (Steelbore Standard §5.7).
+
+## What this is
+
+`ricom`, an X11 compositor in Rust, and `ricomctl`, its control client. This is a fork of
+[tralireza/ricom](https://github.com/tralireza/ricom). Bravais packages it for LeftWM and runs
+the **XRender** backend; the GL backend gets far less testing here.
+
+**Assurance category: C** (Standard §19): a failure is visible, and restarting recovers.
+
+## Commands
+
+```sh
+./stamp                              # once per clone: writes build.info, which main.rs embeds
+cargo build --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test --test x11 -- --ignored   # against a real X server; needs Xvfb on PATH
+cargo audit
+reuse lint
+```
+
+- Always pass `--workspace`: the root manifest is a package too, so a bare command skips
+  `ricomctl` and the member crates' tests and still ends green.
+- `cargo test` and `cargo clippy` do not rebuild `target/debug/ricomctl`. Run
+  `cargo build --workspace` before trying it by hand.
+- CI uses the newest stable and nightly toolchains, so its clippy can be stricter than yours.
+
+## Working in a fork
+
+- **Never push, open a pull request or file an issue upstream** without the maintainer's word
+  for that one contribution (Standard §6.4). `gh` may default to upstream: pass
+  `--repo Spacecraft-Software/Ricom`.
+- Keep the diff to upstream small. Do **not** run `cargo fmt`: upstream does not use it.
+- Do not add license headers to upstream's files; `REUSE.toml` covers them. New files of ours
+  carry both SPDX tags. Never remove a notice listed in `REUSE.toml` or `CREDITS.md`.
+- The license is MPL-2.0, not the GPL, because the code is upstream's (§4.2).
+- Branch, pull request, squash-merge; signed commits only. After a merge, Bravais needs a new
+  `rev` and both hashes in its `pkgs/ricom/package.nix`.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `src/main.rs` | Command line, logging, start-up |
+| `crates/session` | `App`: the event loop, painting, control commands |
+| `crates/xconn` | X11 requests and helpers |
+| `crates/wm` | Window stack and animation state; knows nothing of X |
+| `crates/region` | Rectangle and region arithmetic |
+| `crates/config` | TOML configuration |
+| `crates/backend` | The `Backend` trait and draw list |
+| `crates/backend-gl`, `crates/backend-xrender`, `crates/backend-factory` | The renderers and the choice between them |
+| `crates/proto` | Control protocol and the checks both ends share |
+| `crates/ricomctl` | Control client |
+| `tests/x11.rs` | End-to-end tests on a private Xvfb |
+
+## Invariants
+
+- A broken X connection ends the event loop. Its socket stays readable, so carrying on spins.
+- `fail` records why the loop must end; `teardown` still runs, once.
+- A window with an alpha channel (`Win::has_alpha`), or an opacity below 1, never hides what is
+  below it and never triggers the fullscreen bypass.
+- Claim the compositor selection only with the server grabbed, and refuse if it has an owner.
+- The daemon trusts no client: check input in `proto` and apply the check on both ends.
+- Turn computed coordinates into integers with `px`, which bounds them. A config file can hold
+  any number.
+
+## Known gaps
+
+Against The Steelbore Standard and the CLI Standard; ricom makes no conformance claim yet.
+
+- `unsafe` blocks in `crates/backend-gl` lack `// SAFETY:` comments.
+- `ricomctl` has no `schema`, `describe`, `--format`, `--fields` or `--dry-run`; in `--json`
+  mode errors go to stdout, and it ignores `AI_AGENT`.
+- The daemon logs to stdout, in color even when piped.
+- The GL backend ignores per-pixel transparency.
+- No numbered requirements (§20), Texinfo manual (§8) or `packaging/` (§5.5, due before a first
+  release).

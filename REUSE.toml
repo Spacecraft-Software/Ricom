@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>
+# SPDX-License-Identifier: MPL-2.0
+version = 1
+
+SPDX-PackageName = "ricom"
+SPDX-PackageSupplier = "Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>"
+SPDX-PackageDownloadLocation = "https://github.com/Spacecraft-Software/Ricom"
+
+# Upstream's files carry no license headers. They are covered here rather than edited, so
+# that merging from upstream stays free of conflicts. New files of ours carry their own
+# header, which "closest" lets win.
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = [
+  "2026 Alireza (https://github.com/tralireza)",
+  "2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>",
+]
+SPDX-License-Identifier = "MPL-2.0"
+
+# What ricom takes from picom: the crates whose own documentation names a picom source
+# file. The notices are those of the named files.
+[[annotations]]
+path = ["crates/xconn/**", "crates/backend-gl/**", "crates/backend-xrender/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = [
+  "2018-2022 Yuxuan Shui <yshuiv7@gmail.com>",
+  "2026 Alireza (https://github.com/tralireza)",
+  "2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>",
+]
+SPDX-License-Identifier = "MPL-2.0"
+
+# These two mirror src/picom.c and src/wm/win.c, which picom licenses under MIT, beside
+# MPL-2.0 files (src/event.c, src/wm/wm.c, src/wm/tree.c).
+[[annotations]]
+path = ["crates/session/**", "crates/wm/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = [
+  "2003 Keith Packard",
+  "2011-2013 Christopher Jeffrey",
+  "2013 Richard Grenville <pyxlcy@gmail.com>",
+  "2018-2023 Yuxuan Shui <yshuiv7@gmail.com>",
+  "2026 Alireza (https://github.com/tralireza)",
+  "2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>",
+]
+SPDX-License-Identifier = "MPL-2.0 AND MIT"
