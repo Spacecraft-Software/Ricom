@@ -21,7 +21,9 @@ impl Backend for FakeBackend {
         Ok(())
     }
     fn set_render_params(&mut self, _render: RenderParams) {}
-    fn set_font(&mut self, _path: &str, _size: f32) {}
+    fn set_font(&mut self, _path: &str, _size: f32) -> Result<()> {
+        Ok(())
+    }
     fn has_text(&self) -> bool {
         false
     }
@@ -50,7 +52,7 @@ fn backend_is_object_safe_and_swappable() {
     // through the vtable — no EGL/GL/X in sight.
     let mut b: Box<dyn Backend> = Box::new(FakeBackend);
     b.set_render_params(RenderParams::default());
-    b.set_font("", 1.0);
+    b.set_font("", 1.0).unwrap();
     assert!(!b.has_text());
     assert_eq!(b.buffer_age(), 0);
     assert_eq!(b.render_ms(), 0.0);

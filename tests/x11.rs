@@ -323,6 +323,10 @@ fn refusals_carry_a_code() {
     ] {
         assert_eq!(s.refusal(command), code, "{command}");
     }
+    // Past the size limit it is not read to its end, but still answered in its own form.
+    let long = format!(r#"{{"notify":{{"text":"{}"}}}}"#, "x".repeat(66_000));
+    assert_eq!(s.refusal(&long), ErrorCode::BadRequest);
+    assert!(s.request(&long).starts_with("{\"error\":\"read: "));
     // An older `ricomctl` still gets text.
     assert_eq!(s.request(r#"{"inspect":{"win":1}}"#), "{\"error\":\"no such window 0x1\"}\n");
 }
@@ -384,9 +388,12 @@ fn font_that_cannot_be_used_keeps_the_current_one() {
     let s = Server::start("font");
     let mut ricom = s.ricom();
     let font = |path: &std::path::Path, size: &str| format!(r#"{{"font":{{"path":{path:?},"size":{size}}}}}"#);
-    let good = test_font();
+    // Deleted once loaded, so keeping it cannot mean reading it again.
+    let good = s.dir.join("good.ttf");
+    std::fs::copy(test_font(), &good).expect("copy the font");
     assert!(matches!(s.control(&font(&good, "1.5")), Response::Done(Reply::Text(_))));
 
+    std::fs::remove_file(&good).expect("delete the font");
     let garbage = s.dir.join("garbage.ttf");
     std::fs::write(&garbage, "not a font").expect("write garbage");
     // Reading it to its end would never finish.
@@ -546,7 +553,7 @@ fn gl_display_is_x11_whatever_egl_platform_says() {
 const CHILD: &str = "RICOM_TEST_CHILD";
 
 #[test]
-#[ignore = "needs Xvfb and EGL"]
+#[ignore = "needs Xvfb, EGL and a font"]
 fn gl_backends_can_share_a_thread() {
     // The backend finds its server through `$DISPLAY`, which cannot be set safely in a process
     // that runs tests on several threads. So run this same test again in a process of its own.
@@ -597,12 +604,19 @@ fn two_gl_backends() {
         }
     };
 
-    let first = open(windows[0]);
+    let mut first = open(windows[0]);
     let second = open(windows[1]);
     first.clear_present(1.0, 0.0, 0.0, 1.0).expect("draw with the first");
     second.clear_present(0.0, 1.0, 0.0, 1.0).expect("draw with the second");
     shows(windows[0], RED);
     shows(windows[1], GREEN);
+
+    let font = test_font();
+    first.set_font(font.to_str().expect("UTF-8 path"), 1.0).expect("load a font");
+    first.set_font("/dev/null", 1.0).expect_err("an empty file is no font");
+    assert!(first.has_text(), "the current font must stay");
+    first.set_font("", 1.0).expect("turn text off");
+    assert!(!first.has_text());
 
     drop(second);
     first.clear_present(0.0, 1.0, 0.0, 1.0).expect("draw after another backend is gone");

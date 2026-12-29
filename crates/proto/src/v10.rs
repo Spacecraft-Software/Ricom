@@ -77,6 +77,12 @@ pub enum Form {
 }
 
 impl Form {
+    /// The form of a request that could not be read to its end. `ricomctl` writes `v` first,
+    /// and no version 9 command starts that way.
+    pub fn of_partial(line: &[u8]) -> Self {
+        if line.trim_ascii_start().starts_with(b"{\"v\":") { Form::V10 } else { Form::V9 }
+    }
+
     /// The reply line for `outcome`.
     pub fn encode(self, outcome: Result<Reply, Failure>) -> Vec<u8> {
         crate::encode(&match (self, outcome) {

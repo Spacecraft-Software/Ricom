@@ -879,6 +879,17 @@ fn no_such_window(win: WindowId) -> Failure {
     Failure::new(ErrorCode::NotFound, format!("no such window {win:#x}"))
 }
 
+/// Load the configured font. One that cannot be used leaves on-screen text off, rather than
+/// showing a font the configuration does not name.
+fn load_font(backend: &mut dyn backend::Backend, font: &config::Font) {
+    if let Err(e) = backend.set_font(&font.path, font.size) {
+        tracing::warn!("{e:#} — on-screen text disabled");
+        if let Err(e) = backend.set_font("", font.size) {
+            tracing::warn!("on-screen text not disabled: {e:#}");
+        }
+    }
+}
+
 /// Refuse a font path that is not a readable regular file. Loading reads the whole file on
 /// the event loop, so a pipe or a device would hang the compositor.
 #[cfg(unix)]
@@ -1122,7 +1133,7 @@ impl App {
                     b.set_render_params(backend_factory::render_params(&self.config));
                     // Re-rasterise glyphs from the new font (or disable text) live.
                     if font_changed {
-                        b.set_font(&self.config.font.path, self.config.font.size);
+                        load_font(b.as_mut(), &self.config.font);
                     }
                 }
                 // A changed FPS hotkey: drop the old grabs and bind the new combo.
@@ -1209,7 +1220,7 @@ impl App {
         // Load the on-screen-text font (HUD/OSD/notify). A missing/invalid font just
         // disables text; the compositor runs regardless.
         if let Some(b) = self.backend.as_mut() {
-            b.set_font(&self.config.font.path, self.config.font.size);
+            load_font(b.as_mut(), &self.config.font);
         }
         // Pick up a wallpaper already set; later changes arrive as root PropertyNotify
         // (root events are selected above, so none can slip in between).
@@ -1447,7 +1458,7 @@ impl App {
         let mut line = Vec::with_capacity(256);
         let (form, request) = match read_line_capped(&mut reader, &mut line, 64 * 1024) {
             Ok(()) => proto::decode_request(&line),
-            Err(e) => (proto::Form::V9, Err(Failure::new(ErrorCode::BadRequest, format!("read: {e}")))),
+            Err(e) => (proto::Form::of_partial(&line), Err(Failure::new(ErrorCode::BadRequest, format!("read: {e}")))),
         };
         let outcome = request.and_then(|r| {
             // A notification is itself the message, so it always shows.
@@ -1660,11 +1671,8 @@ impl App {
         let Some(b) = self.backend.as_mut() else {
             return Err(Failure::new(ErrorCode::Internal, "backend not ready"));
         };
-        b.set_font(&path, sz);
-        if !path.is_empty() && !b.has_text() {
-            // The backend has dropped the old font by now, so load it again.
-            b.set_font(&self.config.font.path, self.config.font.size);
-            let message = format!("font '{path}' unusable — keeping the current one");
+        if let Err(e) = b.set_font(&path, sz) {
+            let message = format!("{e:#} — keeping the current font");
             return Err(Failure::new(ErrorCode::InvalidArgument, message));
         }
         // Keep the in-memory config current so a later Reload/SIGHUP reverts to the file.

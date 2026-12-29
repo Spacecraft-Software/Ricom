@@ -36,7 +36,7 @@ reuse lint
 - The `gl_…` tests in `tests/x11.rs` also need `libEGL`, `libX11` and an EGL driver. On NixOS put
   the libraries on `LD_LIBRARY_PATH`, or pass `--skip gl_`. A software renderer is enough, but it
   cannot draw windows, so that part of the GL backend is tested only on real hardware.
-- `font_…` in `tests/x11.rs` needs a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
+- `font_…` and `gl_backends_…` in `tests/x11.rs` need a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
   Debian's `fonts-dejavu-core`.
 - CI uses the newest stable and nightly toolchains, so its clippy can be stricter than yours.
 
