@@ -5,6 +5,9 @@
 //!
 //! Ignored by default because they need `Xvfb` on `PATH`:
 //! `cargo test --test x11 -- --ignored`
+//!
+//! The tests named `gl_…` also need `libEGL` and `libX11` where the loader finds them, and an
+//! EGL driver (Mesa's software renderer is enough). Leave them out with `--skip gl_`.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
@@ -96,8 +99,14 @@ impl Server {
 
     /// Start ricom on this server; `log` names the file its output goes to.
     fn spawn_ricom(&self, log: &str) -> Proc {
-        let config = self.dir.join("ricom.toml");
-        std::fs::write(&config, "backend = \"xrender\"\nbackground = [0.0, 0.0, 0.5]\n").expect("write config");
+        self.spawn_ricom_with("xrender", log)
+    }
+
+    /// As `spawn_ricom`, with the render backend named.
+    fn spawn_ricom_with(&self, backend: &str, log: &str) -> Proc {
+        // One file per process: rewriting a shared one can hand the first an empty config.
+        let config = self.dir.join(log).with_extension("toml");
+        std::fs::write(&config, format!("backend = \"{backend}\"\nbackground = [0.0, 0.0, 0.5]\n")).expect("write config");
         let out = File::create(self.dir.join(log)).expect("create log");
         let child = Command::new(env!("CARGO_BIN_EXE_ricom"))
             .arg("--config")
@@ -322,4 +331,110 @@ fn exits_when_the_x_server_goes_away() {
     let log = s.log("ricom.log");
     assert!(log.contains("lost the X connection"), "{log}");
     assert!(log.lines().count() < 100, "must not flood the log: {} lines", log.lines().count());
+}
+
+#[test]
+#[ignore = "needs Xvfb and EGL"]
+fn gl_backend_draws_windows_or_refuses() {
+    let s = Server::start("gl-draws");
+    let mut ricom = s.spawn_ricom_with("gl", "ricom.log");
+    let deadline = Instant::now() + TIMEOUT;
+    while ricom.is_running() && !s.log("ricom.log").contains("ricom compositing") {
+        assert!(Instant::now() < deadline, "neither started nor refused:\n{}", s.log("ricom.log"));
+        std::thread::sleep(POLL);
+    }
+    if !ricom.is_running() {
+        // Mesa's software renderer cannot make images of pixmaps. Starting anyway would leave
+        // the screen without any windows.
+        let log = s.log("ricom.log");
+        return assert!(log.contains("lacks EGL_KHR_image_pixmap"), "{log}");
+    }
+    s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+}
+
+#[test]
+#[ignore = "needs Xvfb and EGL"]
+fn gl_display_is_x11_whatever_egl_platform_says() {
+    let s = Server::start("gl-platform");
+    let out = Command::new(env!("CARGO_BIN_EXE_ricom"))
+        .arg("--gl-check")
+        .env("DISPLAY", &s.display)
+        // Makes `eglGetDisplay` read an Xlib display as a Wayland one.
+        .env("EGL_PLATFORM", "wayland")
+        .output()
+        .expect("run ricom");
+    assert!(out.status.success(), "{}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+}
+
+/// Set in the child process of `gl_backends_can_share_a_thread`.
+const CHILD: &str = "RICOM_TEST_CHILD";
+
+#[test]
+#[ignore = "needs Xvfb and EGL"]
+fn gl_backends_can_share_a_thread() {
+    // The backend finds its server through `$DISPLAY`, which cannot be set safely in a process
+    // that runs tests on several threads. So run this same test again in a process of its own.
+    if std::env::var_os(CHILD).is_some() {
+        return two_gl_backends();
+    }
+    let s = Server::start("gl-two");
+    let out = Command::new(std::env::current_exe().expect("own path"))
+        .args(["gl_backends_can_share_a_thread", "--exact", "--ignored", "--nocapture"])
+        .env("DISPLAY", &s.display)
+        .env(CHILD, "1")
+        .output()
+        .expect("run the child");
+    let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "the child must have run the test: {text}");
+}
+
+/// Every backend must draw to its own window, whatever else used GL on the thread before.
+fn two_gl_backends() {
+    const RED: u32 = 0x00ff_0000;
+    const BLUE: u32 = 0x0000_00ff;
+    let (conn, screen) = x11rb::connect(None).expect("connect");
+    let root = &conn.setup().roots[screen];
+    let windows = [0, 100].map(|x| {
+        let win = conn.generate_id().expect("window id");
+        let aux = CreateWindowAux::new();
+        conn.create_window(0, win, root.root, x, 0, 100, 100, 0, WindowClass::INPUT_OUTPUT, x11rb::COPY_FROM_PARENT, &aux)
+            .expect("create window");
+        conn.map_window(win).expect("map window");
+        win
+    });
+    conn.sync().expect("sync");
+    let open = |win| {
+        let params = backend_gl::RenderParams { background: [0.0, 0.0, 1.0], ..Default::default() };
+        backend_gl::GlBackend::new(win, root.root_visual, params).expect("open a GL backend")
+    };
+    let shows = |win: Window, want: u32| {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let image = conn.get_image(ImageFormat::Z_PIXMAP, win, 50, 50, 1, 1, u32::MAX).expect("send").reply().expect("image");
+            let got = u32::from_le_bytes(image.data[..4].try_into().expect("a 32-bit pixel")) & 0x00ff_ffff;
+            if got == want {
+                return;
+            }
+            assert!(Instant::now() < deadline, "want {want:06x}, got {got:06x}");
+            std::thread::sleep(POLL);
+        }
+    };
+
+    let first = open(windows[0]);
+    let second = open(windows[1]);
+    first.clear_present(1.0, 0.0, 0.0, 1.0).expect("draw with the first");
+    second.clear_present(0.0, 1.0, 0.0, 1.0).expect("draw with the second");
+    shows(windows[0], RED);
+    shows(windows[1], GREEN);
+
+    drop(second);
+    first.clear_present(0.0, 1.0, 0.0, 1.0).expect("draw after another backend is gone");
+    shows(windows[0], GREEN);
+
+    backend_gl::first_light().expect("GL check");
+    let screen = backend_gl::Rect::from_xywh(0, 0, 100, 100);
+    first.present_windows(&[], 100, 100, None, None, &[screen]).expect("composite after a GL check");
+    shows(windows[0], BLUE);
 }
