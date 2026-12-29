@@ -427,6 +427,7 @@ dependencies = [
  "session",
  "tracing",
  "tracing-subscriber",
+ "x11rb",
  "xconn",
 ]
 

@@ -16,10 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: [stable, nightly]
-    # Linux is the one platform ricom supports, and a stock image is enough:
-    # x11rb is pure Rust and EGL/Xlib are dlopen'd at runtime, so nothing needs
-    # apt-installing to build, and no test opens an X connection, so nothing
-    # needs Xvfb to run them either.
+    # Linux is the one platform ricom supports, and a stock image is enough to
+    # build: x11rb is pure Rust and EGL/Xlib are dlopen'd at runtime. Only the
+    # ignored-by-default tests in tests/x11.rs need more, an Xvfb.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -42,3 +41,6 @@ jobs:
       # No --all-targets here, unlike clippy: it would drop the doctests, which
       # plain `cargo test` runs.
       - run: cargo test --workspace
+      # ricom against a real X server.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+      - run: cargo test --test x11 -- --ignored

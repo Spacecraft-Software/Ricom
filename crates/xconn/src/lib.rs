@@ -23,6 +23,10 @@ pub struct XConn {
     atoms: RefCell<HashMap<String, Atom>>,
 }
 
+/// The depth of a window whose pixels carry alpha: 8 bits each of R, G, B and A. No other
+/// depth X servers offer has room for an alpha channel (30 is 10-bit RGB).
+const ARGB_DEPTH: u8 = 32;
+
 /// A snapshot of a top-level window, for logging / layout.
 #[derive(Debug, Clone, Copy)]
 pub struct WinInfo {
@@ -35,6 +39,8 @@ pub struct WinInfo {
     /// Viewable *and* drawable — see [`composited`]: an InputOnly window has no pixels,
     /// so it never counts as mapped (nothing names a pixmap for it or lets it occlude).
     pub mapped: bool,
+    /// Whether its pixels carry an alpha channel (see [`XConn::has_alpha`]).
+    pub has_alpha: bool,
 }
 
 /// Whether a window has pixels on screen to composite: viewable and not InputOnly
@@ -216,7 +222,14 @@ impl XConn {
             height: geo.height,
             border_width: geo.border_width,
             mapped: composited(attr.map_state, attr.class),
+            has_alpha: geo.depth == ARGB_DEPTH,
         }))
+    }
+
+    /// Whether window `win`'s pixels carry an alpha channel, so that it can be
+    /// transparent in places whatever its whole-window opacity.
+    pub fn has_alpha(&self, win: Window) -> Result<bool> {
+        Ok(self.conn.get_geometry(win)?.reply()?.depth == ARGB_DEPTH)
     }
 
     /// Whether `win` is an InputOnly window (no pixels — never composited). Errors if
@@ -267,7 +280,30 @@ impl XConn {
     }
 
     /// Become the compositing manager by owning `_NET_WM_CM_S<screen>`.
+    ///
+    /// The server is grabbed meanwhile, so that of two compositors starting together one
+    /// sees the other and refuses, instead of both finding the selection free.
     pub fn become_cm(&self) -> Result<Window> {
+        self.conn.grab_server().context("grab_server")?;
+        let claimed = self.claim_cm_selection();
+        // Release the grab whatever the outcome: it freezes every other client.
+        self.conn.ungrab_server().context("ungrab_server")?;
+        self.conn.flush().context("flush")?;
+        claimed
+    }
+
+    /// The body of [`become_cm`](Self::become_cm), run with the server grabbed.
+    fn claim_cm_selection(&self) -> Result<Window> {
+        let sel = self.atom(&format!("_NET_WM_CM_S{}", self.screen_num))?;
+        // Taking the selection always succeeds, so ask first: otherwise a second
+        // compositor starts beside the running one and both paint the overlay.
+        let running = self.conn.get_selection_owner(sel)?.reply()?.owner;
+        if running != x11rb::NONE {
+            bail!(
+                "another compositing manager is already running (_NET_WM_CM_S{} is owned by window 0x{running:x})",
+                self.screen_num
+            );
+        }
         let owner = self.conn.generate_id().context("generate_id for CM owner")?;
         self.conn
             .create_window(
@@ -284,7 +320,6 @@ impl XConn {
                 &CreateWindowAux::new(),
             )
             .context("create CM owner window")?;
-        let sel = self.atom(&format!("_NET_WM_CM_S{}", self.screen_num))?;
         self.conn
             .set_selection_owner(owner, sel, x11rb::CURRENT_TIME)
             .context("set_selection_owner")?;
