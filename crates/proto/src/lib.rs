@@ -11,8 +11,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+mod v10;
+pub use v10::{ErrorCode, Failure, Form, Request, Response, decode_request};
+
 /// Wire-protocol version. Bump on any incompatible `Command`/`Reply` change.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// Raw X window id (mirrors `wm::WindowId`).
 pub type WinId = u32;
@@ -84,8 +87,8 @@ pub enum Command {
         enable: Option<bool>,
     },
     /// Live-swap the on-screen-text font (session-only; a `Reload`/SIGHUP reverts to
-    /// the config `[font]`). `path` is a `.ttf`/`.otf` (empty or unusable ⇒ on-screen
-    /// text is disabled). `size` overrides the global size multiplier; `None` keeps the
+    /// the config `[font]`). `path` is a `.ttf`/`.otf`; empty disables on-screen text, and
+    /// an unusable one is refused, keeping the current font. `size` overrides the global size multiplier; `None` keeps the
     /// current one.
     Font {
         path: String,
@@ -95,6 +98,14 @@ pub enum Command {
     /// Ask the compositor to shut down cleanly: run its teardown, then exit. The
     /// reply is written before the event loop stops, so the client still gets it.
     Quit,
+    /// Report the compositor's own state → `Reply::Status`.
+    Status,
+    /// Show or hide the FPS HUD; `None` flips it. Unlike `FpsToggle` it is safe to repeat,
+    /// and it answers with the resulting `Reply::Status`.
+    Fps {
+        #[serde(default)]
+        enable: Option<bool>,
+    },
 }
 
 /// Every effect/preset name `animate` and `set` accept — for help + validation.
@@ -243,6 +254,31 @@ pub enum Reply {
     Anims(Vec<AnimInfo>),
     /// Command failed; the string explains why.
     Error(String),
+    /// The compositor's own state (for `Status` and `Fps`).
+    Status(Status),
+}
+
+/// The compositor's own state, as reported by `Status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    /// The build stamp; empty if the binary carries none.
+    pub build: String,
+    pub protocol: u32,
+    pub fps_visible: bool,
+    pub fps_auto_move: bool,
+    /// Whether a lone fullscreen window may bypass the compositor.
+    pub unredir: bool,
+    /// Whether ricom is compositing now, rather than being bypassed.
+    pub compositing: bool,
+    pub font_path: String,
+    pub font_size: f32,
+    /// Whether that font is usable; without one there is no on-screen text.
+    pub font_loaded: bool,
+    /// Whether on-screen messages are enabled in the configuration.
+    pub osd_enabled: bool,
+    /// Whether an on-screen message is showing.
+    pub osd_visible: bool,
 }
 
 /// A snapshot of one tracked window, as reported by `List`/`Inspect`.

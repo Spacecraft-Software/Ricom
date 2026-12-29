@@ -411,7 +411,7 @@ DISPLAY=:0 ./target/release/ricom --blit-test   # composite all windows for 5s
 ./target/release/ricom --version                # print version
 ```
 
-`RUST_LOG=debug` raises log verbosity.
+`RUST_LOG=debug` raises log verbosity; the log goes to stderr.
 
 > Running `ricom` acquires `_NET_WM_CM_S0`; stop any other compositor (`pkill -x picom`) first.
 > On exit the X server auto-releases the redirect, so the screen returns to normal drawing.
@@ -533,7 +533,9 @@ ricomctl --json list          # machine-readable reply
 ```
 
 `ricomctl` is a thin client (std + a shared `proto` crate — no GL); the wire format is
-newline-delimited JSON. `notify` renders a native OSD banner via the text engine (styled under
+newline-delimited JSON: either a bare command, or
+`{"v":10,"toast":false,"command":…}`, which gets errors as `{"error":{"code":…,"message":…}}` and
+shows nothing on screen unless `toast` is true. `notify` renders a native OSD banner via the text engine (styled under
 `[osd]`). `animate` / `set` drive animation overrides live (one-shot per-window + per-category);
 live per-window opacity / dim overrides are still planned.
 

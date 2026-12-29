@@ -424,6 +424,7 @@ dependencies = [
  "anyhow",
  "backend-gl",
  "config",
+ "proto",
  "session",
  "tracing",
  "tracing-subscriber",

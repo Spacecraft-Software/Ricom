@@ -41,6 +41,8 @@ const SPIN_DEFAULT_DEG: f64 = 360.0;
 /// X input focus may sit) to its tracked top-level before giving up.
 const TOPLEVEL_SEARCH_DEPTH: usize = 8;
 use config::{Axis, Category, Config, Edge, FocusSource, OsdEffect, Primitive, RuleResult, WindowMatch};
+#[cfg(unix)]
+use proto::{ErrorCode, Failure};
 use wm::anim::Fade;
 use wm::{Win, WindowId, WindowStack};
 use xconn::{DisplayInfo, XConn};
@@ -867,6 +869,36 @@ pub struct App {
     socket_path: Option<PathBuf>,
     /// Active on-screen notification toast, if any (driven by the frame clock).
     osd: Option<OsdState>,
+    /// Set while serving a control request that asked for no on-screen message.
+    #[cfg(unix)]
+    osd_muted: bool,
+}
+
+#[cfg(unix)]
+fn no_such_window(win: WindowId) -> Failure {
+    Failure::new(ErrorCode::NotFound, format!("no such window {win:#x}"))
+}
+
+/// Refuse a font path that is not a readable regular file. Loading reads the whole file on
+/// the event loop, so a pipe or a device would hang the compositor.
+#[cfg(unix)]
+fn check_font_file(path: &str) -> Result<(), Failure> {
+    use std::io::ErrorKind;
+    let refuse = |code, why: &dyn std::fmt::Display| Err(Failure::new(code, format!("font '{path}': {why}")));
+    let of = |e: &std::io::Error| match e.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => ErrorCode::NotFound,
+        ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        _ => ErrorCode::InvalidArgument,
+    };
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => return refuse(ErrorCode::InvalidArgument, &"not a regular file"),
+        Err(e) => return refuse(of(&e), &e),
+        Ok(_) => {}
+    }
+    match std::fs::File::open(path) {
+        Ok(_) => Ok(()),
+        Err(e) => refuse(of(&e), &e),
+    }
 }
 
 /// Build a `proto::WinInfo` snapshot of one tracked window for the control channel.
@@ -991,6 +1023,8 @@ impl App {
             #[cfg(unix)]
             socket_path: None,
             osd: None,
+            #[cfg(unix)]
+            osd_muted: false,
         })
     }
 
@@ -1411,23 +1445,27 @@ impl App {
         let _ = stream.set_write_timeout(Some(timeout));
         let mut reader = BufReader::new(stream);
         let mut line = Vec::with_capacity(256);
-        let reply = match read_line_capped(&mut reader, &mut line, 64 * 1024) {
-            Ok(()) => match proto::decode::<proto::Command>(&line) {
-                Ok(cmd) => self.handle_command(cmd),
-                Err(e) => proto::Reply::Error(format!("bad request: {e}")),
-            },
-            Err(e) => proto::Reply::Error(format!("read: {e}")),
+        let (form, request) = match read_line_capped(&mut reader, &mut line, 64 * 1024) {
+            Ok(()) => proto::decode_request(&line),
+            Err(e) => (proto::Form::V9, Err(Failure::new(ErrorCode::BadRequest, format!("read: {e}")))),
         };
+        let outcome = request.and_then(|r| {
+            // A notification is itself the message, so it always shows.
+            self.osd_muted = !r.toast && !matches!(r.command, proto::Command::Notify { .. });
+            let outcome = self.handle_command(r.command);
+            self.osd_muted = false;
+            outcome
+        });
         let mut stream = reader.into_inner();
-        let _ = stream.write_all(&proto::encode(&reply));
+        let _ = stream.write_all(&form.encode(outcome));
         let _ = stream.flush();
     }
 
     /// Dispatch one control command against live compositor state → the reply.
     #[cfg(unix)]
-    fn handle_command(&mut self, cmd: proto::Command) -> proto::Reply {
+    fn handle_command(&mut self, cmd: proto::Command) -> Result<proto::Reply, Failure> {
         use proto::{Command as C, Reply};
-        match cmd {
+        Ok(match cmd {
             C::Ping => {
                 if self.config.osd.enabled && self.config.osd.ack {
                     self.show_osd(">> pong!".into(), self.config.osd.duration.min(1.2), OSD_ACK);
@@ -1445,18 +1483,18 @@ impl App {
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
-                    Reply::Error("reload is only supported on Linux".into())
+                    return Err(Failure::new(ErrorCode::Unavailable, "reload is only supported on Linux"));
                 }
             }
             C::FpsToggle => {
-                self.show_fps = !self.show_fps;
-                self.damage_full();
-                if self.config.osd.enabled && self.config.osd.ack {
-                    let s = if self.show_fps { "on" } else { "off" };
-                    self.show_osd(format!(">> FPS HUD {s}."), self.config.osd.duration.min(1.2), OSD_ACK);
-                }
+                self.set_fps(!self.show_fps);
                 Reply::Ok
             }
+            C::Fps { enable } => {
+                self.set_fps(enable.unwrap_or(!self.show_fps));
+                Reply::Status(self.status())
+            }
+            C::Status => Reply::Status(self.status()),
             C::FpsAutoMove { enable } => {
                 let on = enable.unwrap_or(!self.config.fps.auto_move);
                 self.set_automove(on);
@@ -1501,7 +1539,7 @@ impl App {
                     if self.config.osd.enabled {
                         self.show_osd(">> no such window.".into(), self.config.osd.duration.min(1.2), OSD_ERR);
                     }
-                    return Reply::Error(format!("no such window {win:#x}"));
+                    return Err(no_such_window(win));
                 }
                 self.ensure_identity(win); // heal a startup-adopted blank before reporting
                 let w = self.windows.get(win).expect("existence checked above");
@@ -1519,7 +1557,7 @@ impl App {
             }
             C::Notify { text, timeout_ms } => {
                 if !self.config.osd.enabled {
-                    return Reply::Error("osd disabled in config".into());
+                    return Err(Failure::new(ErrorCode::Unavailable, "osd disabled in config"));
                 }
                 let hold = timeout_ms
                     .map(|ms| ms as f64 / 1000.0)
@@ -1534,11 +1572,11 @@ impl App {
                 }
                 Reply::Text(banner)
             }
-            C::Animate { win, effect, params } => self.animate_window(win, &effect, &params),
-            C::SetAnim { category, effect, params } => self.set_anim(&category, &effect, &params),
+            C::Animate { win, effect, params } => self.animate_window(win, &effect, &params)?,
+            C::SetAnim { category, effect, params } => self.set_anim(&category, &effect, &params)?,
             C::GetAnim => self.get_anim(),
             C::Unredir { enable } => self.set_unredir(enable),
-            C::Font { path, size } => self.set_font_cmd(path, size),
+            C::Font { path, size } => self.set_font_cmd(path, size)?,
             C::Quit => {
                 tracing::info!("quit requested via control channel");
                 // Break the loop → `run` returns into the single teardown path. The
@@ -1549,6 +1587,36 @@ impl App {
                 }
                 proto::Reply::Text("shutting down ...".into())
             }
+        })
+    }
+
+    /// Show or hide the FPS HUD.
+    #[cfg(unix)]
+    fn set_fps(&mut self, on: bool) {
+        self.show_fps = on;
+        self.damage_full();
+        if self.config.osd.enabled && self.config.osd.ack {
+            let s = if on { "on" } else { "off" };
+            self.show_osd(format!(">> FPS HUD {s}."), self.config.osd.duration.min(1.2), OSD_ACK);
+        }
+    }
+
+    /// The state a control client can ask for and change.
+    #[cfg(unix)]
+    fn status(&self) -> proto::Status {
+        proto::Status {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            build: self.build.to_string(),
+            protocol: proto::PROTOCOL_VERSION,
+            fps_visible: self.show_fps,
+            fps_auto_move: self.config.fps.auto_move,
+            unredir: self.config.unredir,
+            compositing: self.redirected,
+            font_path: self.config.font.path.clone(),
+            font_size: self.config.font.size,
+            font_loaded: self.backend.as_ref().is_some_and(|b| b.has_text()),
+            osd_enabled: self.config.osd.enabled,
+            osd_visible: self.osd.is_some(),
         }
     }
 
@@ -1574,45 +1642,54 @@ impl App {
     /// Live-swap the on-screen-text font (session-only; a `Reload`/SIGHUP reverts to the
     /// config `[font]`). Mirrors `set_unredir`: it keeps `self.config.font` in sync so the
     /// reload diff re-asserts the file's font, then rebuilds the backend's glyph cache. An
-    /// empty/unreadable/unparsable path disables on-screen text (the compositor keeps
-    /// running) and returns an error so `ricomctl` reports it.
-    fn set_font_cmd(&mut self, path: String, size: Option<f32>) -> proto::Reply {
+    /// empty path disables on-screen text; an unusable one is refused and the current font
+    /// stays.
+    #[cfg(unix)]
+    fn set_font_cmd(&mut self, path: String, size: Option<f32>) -> Result<proto::Reply, Failure> {
         if let Some(s) = size
             && !proto::FONT_SIZES.contains(&s)
         {
             let (min, max) = (proto::FONT_SIZES.start(), proto::FONT_SIZES.end());
-            return proto::Reply::Error(format!("font size wants a number from {min} to {max}, got '{s}'"));
+            let message = format!("font size wants a number from {min} to {max}, got '{s}'");
+            return Err(Failure::new(ErrorCode::InvalidArgument, message));
+        }
+        if !path.is_empty() {
+            check_font_file(&path)?;
         }
         let sz = size.unwrap_or(self.config.font.size);
+        let Some(b) = self.backend.as_mut() else {
+            return Err(Failure::new(ErrorCode::Internal, "backend not ready"));
+        };
+        b.set_font(&path, sz);
+        if !path.is_empty() && !b.has_text() {
+            // The backend has dropped the old font by now, so load it again.
+            b.set_font(&self.config.font.path, self.config.font.size);
+            let message = format!("font '{path}' unusable — keeping the current one");
+            return Err(Failure::new(ErrorCode::InvalidArgument, message));
+        }
         // Keep the in-memory config current so a later Reload/SIGHUP reverts to the file.
         self.config.font.path = path.clone();
         self.config.font.size = sz;
-        // Scope the backend borrow so `show_osd` (needs &mut self) can run afterwards.
-        let loaded = {
-            let Some(b) = self.backend.as_mut() else {
-                return proto::Reply::Error("backend not ready".into());
-            };
-            b.set_font(&path, sz);
-            b.has_text()
-        };
-        if loaded {
-            if self.config.osd.enabled && self.config.osd.ack {
-                let name = std::path::Path::new(&path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.clone());
-                // The ack renders in the just-loaded font — instant visual confirmation.
-                self.show_osd(format!(">> font: {name}"), self.config.osd.duration.min(1.5), OSD_ACK);
-            }
-            proto::Reply::Text(format!("font set: {path}"))
-        } else {
-            proto::Reply::Error(format!("font '{path}' unusable — on-screen text disabled"))
+        if path.is_empty() {
+            return Ok(proto::Reply::Text("on-screen text disabled".into()));
         }
+        if self.config.osd.enabled && self.config.osd.ack {
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            // The ack renders in the just-loaded font — instant visual confirmation.
+            self.show_osd(format!(">> font: {name}"), self.config.osd.duration.min(1.5), OSD_ACK);
+        }
+        Ok(proto::Reply::Text(format!("font set: {path}")))
     }
 
     /// Start (or replace) the OSD toast with `text` in `color`, held for `hold` seconds.
     #[cfg(unix)]
     fn show_osd(&mut self, text: String, hold: f64, color: [f32; 3]) {
+        if self.osd_muted {
+            return;
+        }
         self.osd = Some(OsdState {
             text,
             presence: Fade::animating(0.0, 1.0, self.config.osd.in_dur),
@@ -1744,14 +1821,14 @@ impl App {
     /// optional param overrides, mapping the outcome to a reply. Unknown window →
     /// `Reply::Error`; an unknown effect or bad param → `apply_effect`'s message.
     #[cfg(unix)]
-    fn animate_window(&mut self, win: WindowId, effect: &str, params: &[(String, String)]) -> proto::Reply {
+    fn animate_window(&mut self, win: WindowId, effect: &str, params: &[(String, String)]) -> Result<proto::Reply, Failure> {
         if self.windows.get(win).is_none() {
-            return proto::Reply::Error(format!("no such window {win:#x}"));
+            return Err(no_such_window(win));
         }
-        match self.apply_effect(win, effect, params) {
-            Ok(()) => proto::Reply::Ok,
-            Err(e) => proto::Reply::Error(e),
-        }
+        let missing = missing_cap(self.caps, effect).is_some();
+        let code = if missing { ErrorCode::Unavailable } else { ErrorCode::InvalidArgument };
+        self.apply_effect(win, effect, params).map_err(|e| Failure::new(code, e))?;
+        Ok(proto::Reply::Ok)
     }
 
     /// `ricomctl set <category> <effect> [k=v…]` — live-select a transition's effect
@@ -1760,14 +1837,15 @@ impl App {
     /// (resolved per-window). `focus` is a bare effect name (no params in the current
     /// model).
     #[cfg(unix)]
-    fn set_anim(&mut self, category: &str, effect: &str, params: &[(String, String)]) -> proto::Reply {
+    fn set_anim(&mut self, category: &str, effect: &str, params: &[(String, String)]) -> Result<proto::Reply, Failure> {
         use config::{AnimSel, Category};
+        let invalid = |message: String| Err(Failure::new(ErrorCode::InvalidArgument, message));
         if category == "focus" {
             if !params.is_empty() {
-                return proto::Reply::Error("focus takes no params".into());
+                return invalid("focus takes no params".into());
             }
             if !config::FOCUS_EFFECTS.contains(&effect) {
-                return proto::Reply::Error(format!(
+                return invalid(format!(
                     "unknown focus effect '{effect}' (valid: {})",
                     config::FOCUS_EFFECTS.join(", ")
                 ));
@@ -1776,9 +1854,8 @@ impl App {
             // `animate` (the focus trigger plays through `apply_effect`), so a capless
             // backend still takes none/slide/reset and the error names the missing cap.
             if let Some(needs) = missing_cap(self.caps, effect) {
-                return proto::Reply::Error(format!(
-                    "focus effect '{effect}' needs {needs} backend (the active backend can't render it)"
-                ));
+                let message = format!("focus effect '{effect}' needs {needs} backend (the active backend can't render it)");
+                return Err(Failure::new(ErrorCode::Unavailable, message));
             }
             self.config.anim.focus = effect.to_string();
         } else {
@@ -1789,28 +1866,28 @@ impl App {
                 "hide" => Category::Hide,
                 "move" => Category::Move,
                 _ => {
-                    return proto::Reply::Error(format!(
+                    return invalid(format!(
                         "unknown category '{category}' (open|close|show|hide|move|focus)"
                     ));
                 }
             };
             let sel = if params.is_empty() {
                 if !config::PRESETS.contains(&effect) {
-                    return proto::Reply::Error(format!("unknown effect '{effect}' (see `ricomctl effects`)"));
+                    return invalid(format!("unknown effect '{effect}' (see `ricomctl effects`)"));
                 }
                 AnimSel::Preset(effect.to_string())
             } else {
                 // With params: validate keys via the shared schema (serde won't reject
                 // unknown keys), then build the one-block spec.
                 if proto::effect_params(effect).is_none() {
-                    return proto::Reply::Error(format!("effect '{effect}' takes no params"));
+                    return invalid(format!("effect '{effect}' takes no params"));
                 }
                 if let Err(e) = check_keys(effect, params) {
-                    return proto::Reply::Error(e);
+                    return invalid(e);
                 }
                 match config::anim_spec_from(effect, params) {
                     Ok(spec) => AnimSel::Spec(spec),
-                    Err(e) => return proto::Reply::Error(e),
+                    Err(e) => return invalid(e),
                 }
             };
             match cat {
@@ -1825,7 +1902,7 @@ impl App {
         if self.config.osd.enabled && self.config.osd.ack {
             self.show_osd(format!(">> {category} = {effect}"), self.config.osd.duration.min(1.2), OSD_ACK);
         }
-        proto::Reply::Ok
+        Ok(proto::Reply::Ok)
     }
 
     /// `ricomctl get` — report the current + compiled-default effect & resolved

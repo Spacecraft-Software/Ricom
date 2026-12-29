@@ -355,6 +355,11 @@ fn print_reply(reply: &Reply, json: bool) -> ExitCode {
             print_anims(a);
             ExitCode::SUCCESS
         }
+        // No command here asks for it yet.
+        Reply::Status(_) => {
+            std::io::stdout().write_all(&proto::encode(reply)).ok();
+            ExitCode::SUCCESS
+        }
         Reply::Error(e) => {
             eprintln!("ricomctl: {e}");
             ExitCode::from(1)
