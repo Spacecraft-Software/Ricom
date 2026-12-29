@@ -32,11 +32,11 @@ reuse lint
 - Always pass `--workspace`: the root manifest is a package too, so a bare command skips
   `ricomctl` and the member crates' tests and still ends green.
 - `cargo test` and `cargo clippy` do not rebuild `target/debug/ricomctl`. Run
-  `cargo build --workspace` before trying it by hand.
+  `cargo build --workspace` before trying it by hand and before `tests/x11.rs`, which runs it.
 - The `gl_…` tests in `tests/x11.rs` also need `libEGL`, `libX11` and an EGL driver. On NixOS put
   the libraries on `LD_LIBRARY_PATH`, or pass `--skip gl_`. A software renderer is enough, but it
   cannot draw windows, so that part of the GL backend is tested only on real hardware.
-- `font_…` and `gl_backends_…` in `tests/x11.rs` need a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
+- `font_…`, `gl_backends_…` and `ricomctl_…` in `tests/x11.rs` need a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
   Debian's `fonts-dejavu-core`.
 - CI uses the newest stable and nightly toolchains, so its clippy can be stricter than yours.
 
@@ -65,7 +65,7 @@ reuse lint
 | `crates/backend` | The `Backend` trait and draw list |
 | `crates/backend-gl`, `crates/backend-xrender`, `crates/backend-factory` | The renderers and the choice between them |
 | `crates/proto` | Control protocol and the checks both ends share |
-| `crates/ricomctl` | Control client |
+| `crates/ricomctl` | Control client; `tests/cli.rs` runs it against stand-ins for ricom |
 | `tests/x11.rs` | End-to-end tests on a private Xvfb |
 
 ## Invariants
@@ -80,6 +80,11 @@ reuse lint
 - The control socket serves protocol 10 (`proto::Request`, typed errors) and bare version 9
   commands. Only add `Command` and `Reply` variants at the end, and never change what a version 9
   request gets back: after an update, the running compositor is the old one until the next login.
+- `ricomctl` prints only data on stdout. Its field names (`record.rs`), exit codes and error codes
+  (`error.rs`) are an interface that scripts use: add to them, never rename one.
+- The old command words are hidden shortcuts. Output, hints and errors name the new ones.
+- Text from another program, such as a window title, reaches a terminal only escaped or through
+  `text::printable`.
 - A version 10 request puts nothing on the screen unless it sets `toast`.
 - Claim the compositor selection only with the server grabbed, and refuse if it has an owner.
 - The daemon trusts no client: check input in `proto` and apply the check on both ends.
@@ -92,8 +97,12 @@ reuse lint
 
 Against The Steelbore Standard and the CLI Standard; ricom makes no conformance claim yet.
 
-- `ricomctl` has no `schema`, `describe`, `--format`, `--fields` or `--dry-run`; in `--json`
-  mode errors go to stdout, and it ignores `AI_AGENT`.
+- `ricomctl` has no `schema`, `describe`, `--dry-run` or `--yes` yet.
+- `ricomctl` has no `--format explore`, by decision: a handful of windows needs no browser.
+- `ricomctl` colors its tags with the terminal's own colors, which follow the terminal's theme,
+  not with a registered palette (§11).
+- ricom reports a preset set with parameters under the name of its building block: `slide` comes
+  back as `translate`.
 - The GL backend ignores per-pixel transparency.
 - No numbered requirements (§20), Texinfo manual (§8) or `packaging/` (§5.5, due before a first
   release).

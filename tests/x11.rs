@@ -217,6 +217,24 @@ impl Server {
         }
     }
 
+    /// Run `ricomctl` against this server: its exit code, and the JSON it printed on stdout,
+    /// or on stderr if it failed.
+    fn ricomctl(&self, args: &[&str]) -> (i32, serde_json::Value) {
+        // Cargo names only this package's own binaries.
+        let path = PathBuf::from(env!("CARGO_BIN_EXE_ricom")).with_file_name("ricomctl");
+        assert!(path.is_file(), "no {}: run `cargo build --workspace` first", path.display());
+        let out = Command::new(path)
+            .args(args)
+            .arg("--json")
+            .env("DISPLAY", &self.display)
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .output()
+            .expect("run ricomctl");
+        let text = if out.status.success() { &out.stdout } else { &out.stderr };
+        let json = serde_json::from_slice(text).unwrap_or_else(|e| panic!("{args:?}: {e}: {out:?}"));
+        (out.status.code().expect("an exit code"), json)
+    }
+
     /// The color on the screen at `(x, y)`, as `0xRRGGBB`.
     fn pixel(&self, x: i16, y: i16) -> u32 {
         let image = self
@@ -372,6 +390,70 @@ fn fps_hud_can_be_set_repeatedly() {
     assert!(s.status(r#"{"fps":{}}"#).fps_visible, "without a state it flips");
     assert_eq!(s.request(r#""fps_toggle""#), "\"ok\"\n");
     assert!(!s.status(r#""status""#).fps_visible);
+}
+
+#[test]
+#[ignore = "needs Xvfb and a font"]
+fn ricomctl_reads_and_changes_a_running_ricom() {
+    let s = Server::start("ricomctl");
+    let mut ricom = s.ricom();
+    let id = s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    let data = |args: &[&str]| {
+        let (exit, json) = s.ricomctl(args);
+        assert_eq!(exit, 0, "{args:?}: {json}");
+        json["data"].clone()
+    };
+    let id_text = format!("{id:#x}");
+    let ours = |w: &serde_json::Value| w["id"] == id && w["width"] == 300 && w["mapped"] == true;
+    assert!(data(&["window", "list"]).as_array().expect("a list").iter().any(ours));
+    assert_eq!(data(&["window", "get", &id_text])["transitions"].as_array().expect("a list").len(), 6);
+    assert_eq!(data(&["compositor", "get"])["protocol"], proto::PROTOCOL_VERSION);
+    assert!(!s.status(r#""status""#).osd_visible, "reading must not show a message");
+
+    // Twice each: a repeated change is no error and changes nothing more.
+    for _ in 0..2 {
+        assert_eq!(data(&["hud", "update", "--visible", "on", "--auto-move", "on"])["hud_visible"], true);
+        assert!(s.status(r#""status""#).fps_auto_move);
+        assert_eq!(data(&["bypass", "update", "off"])["bypass_allowed"], false);
+        let slide = data(&["transition", "update", "open", "slide", "duration=0.5"]);
+        // ricom names a preset with parameters after the block it is made of.
+        assert_eq!((&slide["event"], &slide["effect"]), (&"open".into(), &"translate".into()), "{slide}");
+        assert_eq!(slide["params"]["duration"], 0.5);
+        let font = data(&["font", "update", test_font().to_str().expect("UTF-8"), "--size", "1.2"]);
+        assert_eq!((&font["font_loaded"], &font["font_size"]), (&true.into(), &1.2.into()));
+        assert_eq!(data(&["config", "apply"])["applied"], true);
+        assert!(s.status(r#""status""#).unredir, "applying the configuration undoes the change");
+    }
+    data(&["window", "animate", &id_text, "slide"]);
+    data(&["notification", "create", "hi", "--seconds", "60"]);
+    assert!(s.status(r#""status""#).osd_visible);
+
+    for (args, exit) in [
+        (&["window", "get", "1"][..], 3),
+        (&["font", "update", "/nonexistent.ttf"], 3),
+        (&["window", "animate", &id_text, "spin"], 9), // XRender has no shaders
+        (&["window", "animate", &id_text, "slide", "amplitude=1"], 2),
+    ] {
+        let (got, json) = s.ricomctl(args);
+        assert_eq!(got, exit, "{args:?}: {json}");
+    }
+
+    // A broken configuration is reported, and the running one stays.
+    let before = s.status(r#""status""#);
+    std::fs::write(s.dir.join("ricom.toml"), "unredir = false\nbackground = 3\n").expect("write config");
+    let (exit, json) = s.ricomctl(&["config", "apply"]);
+    assert_eq!((exit, &json["error"]["code"]), (1, &"INVALID_CONFIG".into()), "{json}");
+    assert_eq!(s.status(r#""status""#).unredir, before.unredir);
+
+    assert_eq!(data(&["compositor", "quit"])["was_running"], true);
+    let deadline = Instant::now() + TIMEOUT;
+    while ricom.is_running() {
+        assert!(Instant::now() < deadline, "ricom must exit");
+        std::thread::sleep(POLL);
+    }
+    assert_eq!(data(&["compositor", "quit"])["was_running"], false);
+    assert_eq!(s.ricomctl(&["window", "list"]).0, 6);
 }
 
 /// A usable font: `RICOM_TEST_FONT`, else where Debian's `fonts-dejavu-core` puts one.

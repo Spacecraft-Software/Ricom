@@ -5,4 +5,11 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 proto = { version = "0.1.0", path = "../proto" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+
+[dev-dependencies]
+rustix = { version = "1.1.7", features = ["pty", "termios", "fs", "process"] }

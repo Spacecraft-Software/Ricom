@@ -20,4 +20,5 @@ members = ["crates/session", "crates/xconn", "crates/region", "crates/wm", "crat
 # Only for tests/x11.rs, which plays the X client that ricom composites.
 [dev-dependencies]
 proto = { version = "0.1.0", path = "crates/proto" }
+serde_json = "1.0.157"
 x11rb = "0.13.2"

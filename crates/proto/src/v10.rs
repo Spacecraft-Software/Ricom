@@ -39,6 +39,8 @@ pub enum ErrorCode {
     PermissionDenied,
     /// The configuration or the active backend rules it out.
     Unavailable,
+    /// The configuration file cannot be read or parsed; the running one stays.
+    InvalidConfig,
     /// Anything else, including codes newer than this build.
     #[serde(other)]
     Internal,

@@ -1104,9 +1104,9 @@ impl App {
 
     /// Re-read the config (from the same source) and apply it live. Called on
     /// `SIGHUP` (Linux only — the signal source needs `signalfd`). A parse error
-    /// is logged and the running config is kept unchanged.
+    /// is logged and returned, and the running config is kept unchanged.
     #[cfg(target_os = "linux")]
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self) -> Result<(), Failure> {
         match Config::load(self.config_path.as_deref()) {
             Ok(cfg) => {
                 let source = self
@@ -1177,8 +1177,12 @@ impl App {
                 // unredir may have toggled; re-evaluate, then repaint.
                 self.update_redirection();
                 self.damage_full();
+                Ok(())
             }
-            Err(e) => tracing::error!("config reload failed, keeping current: {e}"),
+            Err(e) => {
+                tracing::error!("config reload failed, keeping current: {e:#}");
+                Err(Failure::new(ErrorCode::InvalidConfig, format!("{e:#}")))
+            }
         }
     }
 
@@ -1301,7 +1305,8 @@ impl App {
             .context("create signal source")?;
             handle
                 .insert_source(signals, |event, _meta, app: &mut App| match event.signal() {
-                    Signal::SIGHUP => app.reload_config(),
+                    // A failure is logged; a signal has nobody to answer.
+                    Signal::SIGHUP => drop(app.reload_config()),
                     Signal::SIGUSR1 => app.log_load(),
                     // Graceful stop: break the loop so `run` returns into teardown().
                     // Catching SIGINT here replaces the default Ctrl-C terminate, so
@@ -1486,7 +1491,7 @@ impl App {
             C::Reload => {
                 #[cfg(target_os = "linux")]
                 {
-                    self.reload_config();
+                    self.reload_config()?;
                     if self.config.osd.enabled && self.config.osd.ack {
                         self.show_osd(">> config reloaded.".into(), self.config.osd.duration.min(1.2), OSD_ACK);
                     }

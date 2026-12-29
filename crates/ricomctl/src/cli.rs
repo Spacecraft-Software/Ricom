@@ -1,0 +1,351 @@
+// SPDX-FileCopyrightText: 2026 Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>
+// SPDX-License-Identifier: MPL-2.0
+//! The command line: nouns and verbs, plus the older words as hidden shortcuts.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+const EXAMPLES: &str = "\
+Examples:
+  ricomctl window list
+  ricomctl window list --json --fields id,title
+  ricomctl window animate 0x1a00007 ripple amplitude=0.12 duration=4
+  ricomctl transition update close drain turns=3
+  ricomctl hud update --visible on
+  ricomctl notification create \"hello ricom\" --seconds 3
+  ricomctl config apply
+
+Piped, or run by an agent or CI, the output is JSON. For text in a pipe, add --color always.";
+
+/// Control a running ricom compositor
+#[derive(Debug, Parser)]
+#[command(name = "ricomctl", version, after_help = EXAMPLES)]
+pub struct Cli {
+    #[command(flatten)]
+    pub global: Global,
+    #[command(subcommand)]
+    pub noun: Noun,
+}
+
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Global options")]
+pub struct Global {
+    /// Control socket (default: the one for $DISPLAY)
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+    /// Same as --format json
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Print data in this format
+    #[arg(long, global = true, value_name = "FORMAT")]
+    pub format: Option<Format>,
+    /// Print only these fields
+    #[arg(long, global = true, value_name = "FIELDS", value_delimiter = ',')]
+    pub fields: Vec<String>,
+    /// For lists: print one value per record, each ended by a NUL byte
+    #[arg(short = '0', long, global = true)]
+    pub print0: bool,
+    /// Show the answer or a confirmation on the screen too
+    #[arg(long, global = true)]
+    pub toast: bool,
+    /// Say more on stderr
+    #[arg(short, long, global = true)]
+    pub verbose: bool,
+    /// Say nothing on stderr but errors
+    #[arg(short, long, global = true)]
+    pub quiet: bool,
+    /// When to use color
+    #[arg(long, global = true, value_name = "WHEN")]
+    pub color: Option<When>,
+    /// Same as --color never
+    #[arg(long, global = true)]
+    pub no_color: bool,
+    /// Plain labeled lines, without tables or drawings
+    #[arg(long, global = true)]
+    pub accessible: bool,
+    /// Turn that off, whatever the environment says
+    #[arg(long, global = true)]
+    pub no_accessible: bool,
+    /// Accepted for consistency: ricomctl shows no relative times
+    #[arg(long, global = true, hide = true)]
+    pub absolute_time: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    Json,
+    Jsonl,
+    Yaml,
+    Csv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum When {
+    Never,
+    Always,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
+    Toggle,
+}
+
+impl Switch {
+    /// The state to set; `None` flips the current one.
+    pub fn enable(self) -> Option<bool> {
+        match self {
+            Switch::On => Some(true),
+            Switch::Off => Some(false),
+            Switch::Toggle => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Switch::On => "on",
+            Switch::Off => "off",
+            Switch::Toggle => "toggle",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Noun {
+    /// The compositor itself
+    #[command(subcommand)]
+    Compositor(CompositorVerb),
+    /// The configuration file
+    #[command(subcommand)]
+    Config(ConfigVerb),
+    /// Windows
+    #[command(subcommand)]
+    Window(WindowVerb),
+    /// The effects played when windows open, close, show, hide, move or get the focus
+    #[command(subcommand)]
+    Transition(TransitionVerb),
+    /// The frame-rate display
+    #[command(subcommand)]
+    Hud(HudVerb),
+    /// Whether a lone fullscreen window may bypass the compositor
+    #[command(subcommand)]
+    Bypass(BypassVerb),
+    /// The font of on-screen text
+    #[command(args_conflicts_with_subcommands = true, override_usage = "ricomctl font update [OPTIONS] <PATH>")]
+    Font {
+        #[command(subcommand)]
+        verb: Option<FontVerb>,
+        #[command(flatten)]
+        old: OldFont,
+    },
+    /// On-screen messages
+    #[command(subcommand)]
+    Notification(NotificationVerb),
+    /// The effects ricom knows
+    #[command(subcommand)]
+    Effect(EffectVerb),
+
+    // The words from before the nouns. Upstream's documentation still uses them.
+    #[command(hide = true)]
+    Ping,
+    #[command(hide = true)]
+    Version,
+    #[command(hide = true)]
+    Quit,
+    #[command(hide = true)]
+    Reload,
+    #[command(hide = true)]
+    List,
+    #[command(hide = true)]
+    Inspect(WindowId),
+    #[command(hide = true)]
+    Animate(Animate),
+    #[command(hide = true)]
+    Get,
+    #[command(hide = true)]
+    Set(TransitionUpdate),
+    #[command(hide = true, subcommand)]
+    Fps(FpsVerb),
+    #[command(hide = true)]
+    Unredir { state: Switch },
+    #[command(hide = true)]
+    Notify {
+        #[arg(value_parser = text)]
+        text: String,
+        #[arg(value_parser = seconds, allow_negative_numbers = true)]
+        seconds: Option<f64>,
+    },
+    #[command(hide = true)]
+    Effects,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CompositorVerb {
+    /// Show its version and state
+    Get,
+    /// Shut it down cleanly
+    Quit,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigVerb {
+    /// Read the file again and apply it, undoing changes made with ricomctl
+    Apply,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WindowVerb {
+    /// List the windows, bottom to top
+    List,
+    /// Show one window and the effects that apply to it
+    Get(WindowId),
+    /// Play an effect on one window
+    Animate(Animate),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TransitionVerb {
+    /// List the effect of each transition, and the built-in default
+    List,
+    /// Choose the effect of one transition, until the configuration is applied again
+    Update(TransitionUpdate),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HudVerb {
+    /// Show, hide or move it
+    Update(HudUpdate),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BypassVerb {
+    /// Allow it (on), or always composite so that effects show (off)
+    Update { state: Switch },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FontVerb {
+    /// Change it, until the configuration is applied again
+    Update {
+        /// A .ttf or .otf file
+        path: String,
+        /// Size multiplier (default: the current one)
+        #[arg(long, value_name = "N", value_parser = font_size, allow_negative_numbers = true)]
+        size: Option<f32>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NotificationVerb {
+    /// Show a message
+    Create {
+        #[arg(value_parser = text)]
+        text: String,
+        /// How long to show it (default: as configured)
+        #[arg(long, value_name = "N", value_parser = seconds, allow_negative_numbers = true)]
+        seconds: Option<f64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EffectVerb {
+    /// List them with their parameters
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FpsVerb {
+    Toggle,
+    Auto { state: Option<Switch> },
+}
+
+#[derive(Debug, Args)]
+pub struct OldFont {
+    #[arg(hide = true)]
+    pub path: Option<String>,
+    #[arg(hide = true, value_parser = font_size, allow_negative_numbers = true)]
+    pub size: Option<f32>,
+}
+
+#[derive(Debug, Args)]
+pub struct WindowId {
+    /// Window id, in decimal or 0x hex
+    #[arg(value_name = "WINDOW", value_parser = window_id)]
+    pub id: proto::WinId,
+}
+
+#[derive(Debug, Args)]
+pub struct Animate {
+    /// Window id, in decimal or 0x hex
+    #[arg(value_name = "WINDOW", value_parser = window_id)]
+    pub id: proto::WinId,
+    #[arg(value_parser = clap::builder::PossibleValuesParser::new(proto::EFFECTS))]
+    pub effect: String,
+    /// Effect parameters; see `ricomctl effect list`
+    #[arg(value_name = "KEY=VALUE", value_parser = param)]
+    pub params: Vec<(String, String)>,
+}
+
+#[derive(Debug, Args)]
+pub struct TransitionUpdate {
+    #[arg(value_parser = clap::builder::PossibleValuesParser::new(["open", "close", "show", "hide", "move", "focus"]))]
+    pub event: String,
+    /// An effect from `ricomctl effect list`, or another preset such as fade or none
+    pub effect: String,
+    /// Effect parameters; see `ricomctl effect list`
+    #[arg(value_name = "KEY=VALUE", value_parser = param)]
+    pub params: Vec<(String, String)>,
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = true)]
+pub struct HudUpdate {
+    /// Show it
+    #[arg(long, value_name = "STATE")]
+    pub visible: Option<Switch>,
+    /// Move it to another corner every few minutes
+    #[arg(long, value_name = "STATE")]
+    pub auto_move: Option<Switch>,
+}
+
+/// Parse an X window id as decimal or `0x…` hex.
+fn window_id(s: &str) -> Result<proto::WinId, String> {
+    let parsed = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => s.parse(),
+    };
+    parsed.map_err(|_| "want a decimal number or 0x hex".into())
+}
+
+fn param(s: &str) -> Result<(String, String), String> {
+    let (key, value) = s.split_once('=').ok_or("want key=value")?;
+    proto::check_param(key, value)?;
+    Ok((key.into(), value.into()))
+}
+
+/// Parse a hold time that fits the whole milliseconds the protocol carries.
+fn seconds(s: &str) -> Result<f64, String> {
+    let max = f64::from(u32::MAX) / 1000.0;
+    match s.parse::<f64>() {
+        Ok(n) if (0.0..=max).contains(&n) => Ok(n),
+        _ => Err(format!("want seconds, 0 to {max:.0}")),
+    }
+}
+
+/// Parse a font size multiplier the compositor will accept.
+fn font_size(s: &str) -> Result<f32, String> {
+    match s.parse::<f32>() {
+        Ok(n) if proto::FONT_SIZES.contains(&n) => Ok(n),
+        _ => Err(format!("want a number from {} to {}", proto::FONT_SIZES.start(), proto::FONT_SIZES.end())),
+    }
+}
+
+/// Far more than fits on a screen, and well below the size of request ricom accepts.
+const TEXT_MAX: usize = 4096;
+
+fn text(s: &str) -> Result<String, String> {
+    if s.chars().count() <= TEXT_MAX { Ok(s.into()) } else { Err(format!("want at most {TEXT_MAX} characters")) }
+}
