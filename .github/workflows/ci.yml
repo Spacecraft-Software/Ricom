@@ -10,7 +10,19 @@ env:
   # So a panicking test says where, rather than just exiting 101.
   RUST_BACKTRACE: 1
 
+permissions:
+  contents: read
+
 jobs:
+  files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Every file states its copyright and license.
+      - run: pipx run reuse lint
+      # No text file is stored with CRLF. The index is what counts, not the checkout.
+      - run: |
+          if git ls-files --eol | grep -E '^i/(crlf|mixed)'; then exit 1; fi
   test:
     strategy:
       fail-fast: false

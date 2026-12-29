@@ -1,6 +1,9 @@
-[![CI](https://github.com/tralireza/ricom/actions/workflows/ci.yml/badge.svg)](https://github.com/tralireza/ricom/actions/workflows/ci.yml)
+[![CI](https://github.com/Spacecraft-Software/Ricom/actions/workflows/ci.yml/badge.svg)](https://github.com/Spacecraft-Software/Ricom/actions/workflows/ci.yml)
 
 # ricom 🦀
+
+> **This is Spacecraft Software's fork of [tralireza/ricom](https://github.com/tralireza/ricom).** It adds
+> fixes, tests and project files; the compositor is upstream's work. See [Project posture](#project-posture).
 
 A robust **X11 compositor written from scratch in Rust** — a clean reimplementation of
 [picom](https://github.com/yshui/picom)'s core, built straight on `x11rb` + EGL. It redirects the
@@ -134,9 +137,7 @@ EFFECTS ────────────────────────
 ```
 
 > Every preset above is configurable — set it per-window or globally under `[anim]`, or compose the
-> underlying primitives by hand. See [`ricom.toml.example`](ricom.toml.example) for the full schema,
-> and [`Transition.md`](Transition.md) for how effects *compose* — parallel folds vs. the single
-> exclusive effect slot, and what cascading (time-sequenced) transitions would take.
+> underlying primitives by hand. See [`ricom.toml.example`](ricom.toml.example) for the full schema.
 
 ## Screenshots
 
@@ -566,6 +567,20 @@ Next:
 2. Live per-window opacity / dim overrides over `ricomctl` (animation overrides already ship via
    `animate` / `set`).
 
+## Project posture
+
+This fork is a **personal hobby project**, kept for its maintainer's own use.
+
+- **No warranty, no liability:** see [`NOTICE.md`](NOTICE.md).
+- **Contributions** are welcome but not guaranteed to be merged: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Security problems** are reported in private: see [`SECURITY.md`](SECURITY.md).
+- **Assurance category C** (The Steelbore Standard §19): a failure is visible, and restarting recovers.
+
+Fork maintained by Mohamed Hammad &lt;Mohamed.Hammad@SpacecraftSoftware.org&gt;.
+
 ## License
 
-MPL-2.0. `ricom` is a port of picom (MPL-2.0); data structures and GLSL are derived from it.
+[MPL-2.0](LICENSE). `ricom` is a port of picom (MPL-2.0 AND MIT); data structures and GLSL are derived
+from it. The parts that mirror picom's MIT files, `crates/session` and `crates/wm`, are also under the
+[MIT License](LICENSES/MIT.txt). [`REUSE.toml`](REUSE.toml) has the license of every file, and
+[`CREDITS.md`](CREDITS.md) says whose work this is.
