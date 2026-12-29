@@ -178,6 +178,8 @@ fn values_out_of_range_are_refused() {
         &["set", "open", "pop", "from=-1"],
         &["set", "lunch", "pop"],
         &["set", "close", "drain", "notakv"],
+        &["set", "close", "drain", "turns=1", "depth=1", "turns=2"],
+        &["animate", "1", "slide", "dx=10", "dx=100"],
         &["unredir", "nope"],
         &["fps", "auto", "nope"],
     ] {

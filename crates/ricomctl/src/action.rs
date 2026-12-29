@@ -32,6 +32,14 @@ pub enum Action {
     EffectList,
 }
 
+/// Refuse a parameter given twice: ricom takes the first for one command, the last for another.
+fn once(params: Vec<(String, String)>) -> Result<Vec<(String, String)>, Error> {
+    match params.iter().enumerate().find(|(i, (key, _))| params[..*i].iter().any(|(k, _)| k == key)) {
+        Some((_, (key, _))) => Err(Error::usage(format!("parameter `{key}` is given twice"), "ricomctl effect list")),
+        None => Ok(params),
+    }
+}
+
 impl TryFrom<Noun> for Action {
     type Error = Error;
 
@@ -44,11 +52,11 @@ impl TryFrom<Noun> for Action {
             Noun::Window(WindowVerb::List) | Noun::List => Action::WindowList,
             Noun::Window(WindowVerb::Get(w)) | Noun::Inspect(w) => Action::WindowGet(w.id),
             Noun::Window(WindowVerb::Animate(a)) | Noun::Animate(a) => {
-                Action::WindowAnimate { id: a.id, effect: a.effect, params: a.params }
+                Action::WindowAnimate { id: a.id, effect: a.effect, params: once(a.params)? }
             }
             Noun::Transition(TransitionVerb::List) | Noun::Get => Action::TransitionList,
             Noun::Transition(TransitionVerb::Update(t)) | Noun::Set(t) => {
-                Action::TransitionUpdate { event: t.event, effect: t.effect, params: t.params }
+                Action::TransitionUpdate { event: t.event, effect: t.effect, params: once(t.params)? }
             }
             Noun::Hud(HudVerb::Update(h)) => Action::HudUpdate { visible: h.visible, auto_move: h.auto_move },
             Noun::Fps(FpsVerb::Toggle) => Action::HudUpdate { visible: Some(Switch::Toggle), auto_move: None },
