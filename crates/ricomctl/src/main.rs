@@ -8,13 +8,15 @@ mod action;
 mod cli;
 mod client;
 mod error;
+mod limits;
 mod mode;
 mod output;
+mod plan;
 mod record;
 mod run;
 mod text;
 
-use std::io::{ErrorKind, IsTerminal as _, Write as _};
+use std::io::{BufRead as _, ErrorKind, IsTerminal as _, Read as _, Write as _};
 use std::process::ExitCode;
 
 use clap::Parser as _;
@@ -171,8 +173,10 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
     log.floor = mode::floor(&global, &env);
 
     let action = Action::try_from(cli.noun)?;
-    log.command = action.command();
-    let known = record::fields(&action);
+    // Reading changes nothing, so a dry run of it just reads; only the message on the screen goes.
+    let plan = if global.dry_run { plan::plan(&action) } else { None };
+    log.command = action.command() + if global.dry_run { " --dry-run" } else { "" };
+    let known = if plan.is_some() { plan::FIELDS } else { record::fields(&action) };
     if let Some(bad) = global.fields.iter().find(|f| !known.contains(&f.as_str())) {
         let hint = format!("{} --fields {}", log.command, known.join(","));
         return Err(Error::usage(format!("unknown field `{bad}`"), hint));
@@ -182,26 +186,39 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
         return Err(Error::usage("`--print0` prints one field", hint));
     }
 
-    let client = Client::new(global.socket, global.toast);
+    let client = Client::new(global.socket, global.toast && !global.dry_run);
     log.say(Severity::Info, "SOCKET", &format!("control socket `{}`", client.socket.display()));
     let state = if accessible { "on" } else { "off" };
     log.say(Severity::Info, "ACCESSIBLE_MODE", &format!("accessible mode {state}, decided by {source}"));
 
-    let answer = run::run(action, client)?;
+    let planned = plan.is_some();
+    let answer = if let Some(plan) = plan {
+        Answer::Plan(plan)
+    } else {
+        let action = match action {
+            Action::CompositorGet { toast } => Action::CompositorGet { toast: toast && !global.dry_run },
+            other => other,
+        };
+        if action == Action::CompositorQuit && !global.yes {
+            confirm(&client, log.mode == Mode::Human && out_tty && err_tty)?;
+        }
+        run::run(action, client)?
+    };
     let data = answer.data(&global.fields);
     if global.print0 {
         return print(&output::print0(&data, global.fields.first().map_or(known[0], String::as_str)));
     }
     match log.mode {
         Mode::Machine(format) => {
+            let metadata = output::metadata(&log.command, planned);
             if format == Format::Csv && !global.quiet {
-                warn(&output::json_text(&json!({ "metadata": output::metadata(&log.command) })));
+                warn(&output::json_text(&json!({ "metadata": metadata })));
             }
             let columns: Vec<&str> = match global.fields.as_slice() {
                 [] => known.to_vec(),
                 chosen => chosen.iter().map(String::as_str).collect(),
             };
-            print(&output::machine(format, &log.command, &data, &columns))
+            print(&output::machine(format, &metadata, &data, &columns))
         }
         Mode::Human => {
             if let Answer::Done { message, .. } = &answer {
@@ -216,6 +233,23 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
                 output::human(&answer, mode::color(when, &env, out_tty))
             })
         }
+    }
+}
+
+/// Ask before shutting ricom down. Without somebody to ask, only `--yes` will do.
+fn confirm(client: &Client, terminal: bool) -> Result<(), Error> {
+    let hint = client.hint("compositor quit --yes");
+    let stdin = std::io::stdin();
+    if !terminal || !stdin.is_terminal() {
+        return Err(Error::missing("`compositor quit` needs `--yes` when it cannot ask", hint));
+    }
+    let _ = write!(std::io::stderr(), "Shut ricom down? Windows lose their effects. [y/N] ");
+    let mut answer = String::new();
+    // Anything but a clear yes is a no, and so is an answer that cannot be read.
+    let read = stdin.lock().take(64).read_line(&mut answer);
+    match answer.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" if read.is_ok() => Ok(()),
+        _ => Err(Error::new(Code::Canceled, "canceled; ricom keeps running", hint)),
     }
 }
 

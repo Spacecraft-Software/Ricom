@@ -531,7 +531,7 @@ ricomctl window animate 0x1a00007 drain depth=1  # drain to a point and hold; th
 ricomctl transition list                # each transition's effect, and the built-in default
 ricomctl transition update close drain turns=3   # choose a transition's effect
 ricomctl effect list                    # schematic (start → middle → end) + params for every effect
-ricomctl compositor quit                # shut ricom down cleanly
+ricomctl compositor quit                # shut ricom down cleanly, after asking
 ```
 
 Changes last until the configuration is applied again. The earlier words (`list`, `inspect`, `get`,
@@ -548,7 +548,7 @@ the screen unless you add `--toast`.
 | Exit | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | Unexpected failure, or a broken configuration file |
+| 1 | Unexpected failure, a broken configuration file, or an answer of no to a question |
 | 2 | Wrong usage, or a value out of range |
 | 3 | No such window or font file |
 | 4 | Not allowed to use the socket or to read the font |
@@ -556,6 +556,11 @@ the screen unless you add `--toast`.
 | 7 | The running ricom is another version; log out and back in after an update |
 | 8 | ricom did not answer in time |
 | 9 | Not available: messages are turned off, or the backend cannot draw the effect |
+
+**Trying first:** `--dry-run` says what a command would do and does nothing. ricom is not asked, so
+a window or file that does not exist goes unnoticed. The plan also says whether the command is
+`idempotent`, that is, safe to run again. `compositor quit` asks for confirmation; in a script, add
+`--yes`.
 
 **Accessible output:** `--accessible` or `SPACECRAFT_A11Y=1` prints plain labeled lines, without
 tables or drawings.

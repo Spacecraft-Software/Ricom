@@ -118,8 +118,7 @@ impl From<Status> for Compositor {
             bypass_allowed: s.unredir,
             bypassed: !s.compositing,
             font_path: s.font_path,
-            // Through its text, so that 1.2 stays 1.2 instead of 1.2000000476837158.
-            font_size: s.font_size.to_string().parse().unwrap_or_else(|_| s.font_size.into()),
+            font_size: exact(s.font_size),
             font_loaded: s.font_loaded,
             notifications_enabled: s.osd_enabled,
             notification_visible: s.osd_visible,
@@ -137,6 +136,11 @@ impl From<AnimInfo> for Transition {
             default_params: params(a.default_params),
         }
     }
+}
+
+/// `n` by way of its text, so that 1.2 stays 1.2 instead of 1.2000000476837158.
+pub fn exact(n: f32) -> f64 {
+    n.to_string().parse().unwrap_or_else(|_| n.into())
 }
 
 /// ricom sends every value as text; numbers become numbers again.

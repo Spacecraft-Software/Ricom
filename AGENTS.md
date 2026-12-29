@@ -36,7 +36,7 @@ reuse lint
 - The `gl_…` tests in `tests/x11.rs` also need `libEGL`, `libX11` and an EGL driver. On NixOS put
   the libraries on `LD_LIBRARY_PATH`, or pass `--skip gl_`. A software renderer is enough, but it
   cannot draw windows, so that part of the GL backend is tested only on real hardware.
-- `font_…`, `gl_backends_…` and `ricomctl_…` in `tests/x11.rs` need a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
+- `font_…`, `gl_backends_…`, `ricomctl_…` and `repeating_…` in `tests/x11.rs` need a font: point `RICOM_TEST_FONT` at a `.ttf` file, or have
   Debian's `fonts-dejavu-core`.
 - CI uses the newest stable and nightly toolchains, so its clippy can be stricter than yours.
 
@@ -82,6 +82,8 @@ reuse lint
   request gets back: after an update, the running compositor is the old one until the next login.
 - `ricomctl` prints only data on stdout. Its field names (`record.rs`), exit codes and error codes
   (`error.rs`) are an interface that scripts use: add to them, never rename one.
+- A command that changes something needs a plan in `plan.rs`, which says whether it can be repeated
+  safely. Put the bound of a new value in `limits.rs`, or in `proto` if ricom checks it too.
 - The old command words are hidden shortcuts. Output, hints and errors name the new ones.
 - Text from another program, such as a window title, reaches a terminal only escaped or through
   `text::printable`.
@@ -97,7 +99,7 @@ reuse lint
 
 Against The Steelbore Standard and the CLI Standard; ricom makes no conformance claim yet.
 
-- `ricomctl` has no `schema`, `describe`, `--dry-run` or `--yes` yet.
+- `ricomctl` has no `schema` or `describe` yet.
 - `ricomctl` has no `--format explore`, by decision: a handful of windows needs no browser.
 - `ricomctl` colors its tags with the terminal's own colors, which follow the terminal's theme,
   not with a registered palette (§11).

@@ -122,7 +122,7 @@ fn each_refusal_has_its_exit_code() {
 fn no_ricom_exits_6_except_for_quit() {
     let e = error(&run(&["window", "list"]), 6);
     assert_eq!(e["message"], "ricom is not running on display `:77`");
-    let out = run(&["compositor", "quit"]);
+    let out = run(&["compositor", "quit", "--yes"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).expect("JSON")["data"], json!({ "was_running": false }));
 }
@@ -200,16 +200,89 @@ fn help_and_version_go_to_stdout() {
     }
 }
 
+#[test]
+fn a_dry_run_asks_ricom_for_nothing() {
+    let (path, requests) = server("dry-run", Some("\"ok\"\n"));
+    let path = path.to_str().expect("UTF-8");
+    let changes: [&[&str]; 8] = [
+        &["compositor", "quit"],
+        &["config", "apply"],
+        &["window", "animate", "1", "spin", "degrees=90"],
+        &["transition", "update", "open", "pop"],
+        &["hud", "update", "--visible", "on"],
+        &["bypass", "update", "toggle"],
+        &["font", "update", "/x.ttf", "--size", "1.2"],
+        &["notify", "hi", "3"],
+    ];
+    for args in changes {
+        let args = [args, &["--dry-run", "--toast", "--socket", path]].concat();
+        let (first, second) = (run(&args), run(&args));
+        assert_eq!(first.status.code(), Some(0), "{args:?}");
+        let [first, second] = [first, second].map(|o| serde_json::from_slice::<Value>(&o.stdout).expect("JSON"));
+        assert_eq!(first["metadata"]["dry_run"], true);
+        assert!(first["metadata"]["command"].as_str().is_some_and(|c| c.ends_with(" --dry-run")), "{first}");
+        assert!(first["data"]["actions"][0]["action"].is_string(), "{first}");
+        assert_eq!(first["data"], second["data"], "the same plan each time");
+    }
+    assert!(requests.try_recv().is_err(), "ricom must not hear of it");
+    let font = run(&["font", "x.ttf", "1.2", "--dry-run", "--format", "jsonl", "--fields", "actions"]);
+    let font: Value = serde_json::from_slice(&font.stdout).expect("JSON");
+    assert_eq!(font["actions"][0]["size"], 1.2);
+    assert!(font["actions"][0]["path"].as_str().is_some_and(|p| p.starts_with('/')), "{font}");
+
+    // Reading is harmless, but the message on the screen is not wanted.
+    run(&["window", "list", "--dry-run", "--toast", "--socket", path]);
+    assert!(requests.recv().expect("a request").contains("\"toast\":false"));
+    run(&["version", "--dry-run", "--socket", path]);
+    assert!(requests.recv().expect("a request").contains("\"status\""));
+}
+
+#[test]
+fn quit_needs_a_yes() {
+    let (path, requests) = server("quit", Some("{\"text\":\"bye\"}\n"));
+    let path = path.to_str().expect("UTF-8");
+    let quit = ["compositor", "quit", "--socket", path];
+    let e = error(&run(&quit), 2);
+    assert_eq!(e["code"], "MISSING_ARGUMENT");
+    assert_eq!(e["hint"], format!("ricomctl compositor quit --yes --socket {path}"));
+    // An agent is not asked, even at a terminal, and a "y" on its input is no answer.
+    let agent = with_input(&quit, &[("AI_AGENT", "claude-code_2-1-218_agent")], "y\n");
+    assert!(agent.contains("MISSING_ARGUMENT"), "{agent}");
+    for no in ["\n", "n\n", "yikes\n", "\u{4}"] {
+        let shown = with_input(&quit, &[("NO_COLOR", "1")], no);
+        assert!(shown.contains("[y/N]") && shown.contains("[ERROR] canceled"), "{no:?}: {shown}");
+    }
+    assert!(requests.try_recv().is_err(), "ricom must not hear of it");
+
+    for yes in ["y\n", "YES\n"] {
+        let shown = with_input(&quit, &[("NO_COLOR", "1")], yes);
+        assert!(shown.contains("[OK] ricom is shutting down"), "{shown}");
+        assert!(requests.recv().expect("a request").contains("\"quit\""));
+    }
+    for flag in ["--yes", "-y", "--force"] {
+        assert!(run(&[&quit[..], &[flag]].concat()).status.success(), "{flag}");
+        assert!(requests.recv().expect("a request").contains("\"quit\""));
+    }
+}
+
 /// Run at a terminal and return what it shows.
 fn at_terminal(args: &[&str], env: &[(&str, &str)]) -> String {
+    with_input(args, env, "")
+}
+
+/// As `at_terminal`, with `input` typed.
+fn with_input(args: &[&str], env: &[(&str, &str)], input: &str) -> String {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("open a pseudo-terminal");
     grantpt(&master).expect("grant it");
     unlockpt(&master).expect("unlock it");
     let name = ptsname(&master, Vec::new()).expect("its name").into_string().expect("UTF-8");
     let slave = File::options().read(true).write(true).open(name).expect("open the terminal");
+    let master = File::from(master);
+    (&master).write_all(input.as_bytes()).expect("type");
     let mut child = ricomctl(args)
         .envs(env.iter().copied())
+        .stdin(slave.try_clone().expect("clone"))
         .stdout(slave.try_clone().expect("clone"))
         .stderr(slave)
         .spawn()
@@ -218,7 +291,7 @@ fn at_terminal(args: &[&str], env: &[(&str, &str)]) -> String {
     std::thread::spawn(move || {
         let mut shown = Vec::new();
         // Ends with an error once nobody has the terminal open.
-        let _ = File::from(master).read_to_end(&mut shown);
+        let _ = (&master).read_to_end(&mut shown);
         let _ = tx.send(shown);
     });
     child.wait().expect("wait");

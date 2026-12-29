@@ -16,13 +16,17 @@ pub fn timestamp() -> String {
     jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-pub fn metadata(command: &str) -> Value {
-    json!({
+pub fn metadata(command: &str, dry_run: bool) -> Value {
+    let mut metadata = json!({
         "tool": "ricomctl",
         "version": env!("CARGO_PKG_VERSION"),
         "command": command,
         "timestamp": timestamp(),
-    })
+    });
+    if dry_run {
+        metadata["dry_run"] = true.into();
+    }
+    metadata
 }
 
 /// Compact JSON on one line. A window title can hold C1 control characters, which JSON
@@ -49,6 +53,7 @@ impl Answer {
             Answer::Window(w) => json!(w),
             Answer::Transitions(t) => json!(t),
             Answer::Effects(e) => json!(e),
+            Answer::Plan(p) => json!(p),
             Answer::Done { state, .. } => state.clone(),
         };
         if !fields.is_empty() {
@@ -75,8 +80,8 @@ fn records(data: &Value) -> &[Value] {
 }
 
 /// `data` for a program. `columns` heads a CSV table, which may have no rows to tell.
-pub fn machine(format: Format, command: &str, data: &Value, columns: &[&str]) -> String {
-    let envelope = || json!({ "metadata": metadata(command), "data": data });
+pub fn machine(format: Format, metadata: &Value, data: &Value, columns: &[&str]) -> String {
+    let envelope = || json!({ "metadata": metadata, "data": data });
     match format {
         Format::Json => json_text(&envelope()) + "\n",
         Format::Jsonl => records(data).iter().map(|r| json_text(r) + "\n").collect(),
@@ -178,6 +183,7 @@ pub fn human(answer: &Answer, color: bool) -> String {
         Answer::Window(w) => window(w, color),
         Answer::Transitions(t) => transitions(t, color),
         Answer::Effects(e) => effects(e),
+        Answer::Plan(p) => printable(&p.summary) + "\n",
         // Said on stderr instead.
         Answer::Done { .. } => String::new(),
     }

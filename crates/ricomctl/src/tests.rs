@@ -178,12 +178,55 @@ fn values_out_of_range_are_refused() {
         &["set", "open", "pop", "from=-1"],
         &["set", "lunch", "pop"],
         &["set", "close", "drain", "notakv"],
+        &["set", "close", "drain", "turns=1", "depth=1", "turns=2"],
+        &["animate", "1", "slide", "dx=10", "dx=100"],
         &["unredir", "nope"],
         &["fps", "auto", "nope"],
     ] {
         assert_eq!(refusal(args).code, Code::InvalidArgument, "{args:?}");
     }
-    assert_eq!(refusal(&["notify", &"x".repeat(5000)]).code, Code::InvalidArgument);
+}
+
+/// Every text has a longest form: that one is accepted, and one more is not.
+#[test]
+fn lengths_are_bounded() {
+    let long = |n| "x".repeat(n);
+    let accepted = |args: &[&str]| parse(args).map(|_| ()).map_err(|e| e.code);
+    let cases: [(&[&str], usize); 4] = [
+        (&["notify"], limits::TEXT),
+        (&["font", "update"], limits::PATH),
+        (&["transition", "update", "open"], limits::WORD),
+        (&["list", "--socket"], limits::SOCKET_PATH),
+    ];
+    for (args, max) in cases {
+        assert_eq!(accepted(&[args, &[&long(max)]].concat()), Ok(()), "{args:?}");
+        assert_eq!(accepted(&[args, &[&long(max + 1)]].concat()), Err(Code::InvalidArgument), "{args:?}");
+    }
+    let edge = |n| format!("edge={}", long(n - 5));
+    assert_eq!(accepted(&["animate", "1", "slide", &edge(limits::WORD)]), Ok(()));
+    assert_eq!(accepted(&["animate", "1", "slide", &edge(limits::WORD + 1)]), Err(Code::InvalidArgument));
+    let many = |n| [vec!["animate", "1", "slide"], vec!["dx=1"; n]].concat();
+    assert_eq!(accepted(&many(limits::PARAMS)), Ok(()));
+    assert_eq!(accepted(&many(limits::PARAMS + 1)), Err(Code::InvalidArgument));
+}
+
+#[test]
+fn plans_cover_every_change() {
+    for (new, _, action) in commands() {
+        let Some(plan) = plan::plan(&action) else {
+            assert!(matches!(new[1], "get" | "list"), "{new:?} needs a plan");
+            continue;
+        };
+        assert!(!matches!(new[1], "get" | "list"), "{new:?} changes nothing");
+        assert!(!plan.actions.is_empty() && plan.summary.starts_with("would "), "{plan:?}");
+        let keys: Vec<_> = json!(plan).as_object().expect("a record").keys().cloned().collect();
+        assert_eq!(keys, plan::FIELDS);
+        let repeats = !new.contains(&"toggle") && !matches!(new[1], "animate" | "create");
+        assert_eq!(plan.idempotent, repeats, "{new:?}");
+    }
+    let both = plan::plan(&action(&["hud", "update", "--visible", "on", "--auto-move", "off"])).expect("a plan");
+    assert_eq!(both.summary, "would turn on the HUD and turn off its moving by itself");
+    assert_eq!(both.actions.len(), 2);
 }
 
 #[test]
@@ -330,7 +373,7 @@ fn machine_formats() {
     let answer = Answer::Windows(vec![window("say \"hi\", no: 1"), window("b")]);
     let fields = ["id".to_string(), "title".to_string()];
     let data = answer.data(&fields);
-    let text = |format| output::machine(format, "ricomctl window list", &data, &["id", "title"]);
+    let text = |format| output::machine(format, &output::metadata("ricomctl window list", false), &data, &["id", "title"]);
 
     let json: serde_json::Value = serde_json::from_str(&text(Format::Json)).expect("one JSON document");
     assert_eq!(json["data"][1], json!({ "id": 0x1a00007, "title": "b" }));
@@ -346,8 +389,8 @@ fn machine_formats() {
 
     assert_eq!(output::print0(&data, "title"), "say \"hi\", no: 1\0b\0");
     let none = Answer::Windows(vec![]).data(&fields);
-    assert_eq!(output::machine(Format::Csv, "", &none, &["id"]), "id\r\n");
-    assert!(output::machine(Format::Yaml, "", &none, &[]).ends_with("data: []\n"));
+    assert_eq!(output::machine(Format::Csv, &json!({}), &none, &["id"]), "id\r\n");
+    assert!(output::machine(Format::Yaml, &json!({}), &none, &[]).ends_with("data: []\n"));
 }
 
 /// A title comes from another program, even a web page. Nothing it holds may reach the
@@ -359,7 +402,7 @@ fn titles_cannot_control_the_terminal() {
     let data = answer.data(&[]);
     let raw = |text: &str, allowed: &[char]| text.contains(|c: char| c.is_control() && !allowed.contains(&c));
     for format in [Format::Json, Format::Jsonl, Format::Yaml, Format::Csv] {
-        let text = output::machine(format, "", &data, &["title"]);
+        let text = output::machine(format, &json!({}), &data, &["title"]);
         assert!(!raw(&text, if format == Format::Csv { &['\r', '\n'] } else { &['\n'] }), "{format:?}: {text:?}");
     }
     for text in [output::human(&answer, false), output::lines(&data)] {
@@ -367,7 +410,7 @@ fn titles_cannot_control_the_terminal() {
     }
     assert!(!raw(&output::print0(&data, "title"), &['\0']));
     // JSON keeps it all, only escaped.
-    let line = output::machine(Format::Jsonl, "", &data, &[]);
+    let line = output::machine(Format::Jsonl, &json!({}), &data, &[]);
     assert_eq!(serde_json::from_str::<serde_json::Value>(&line).expect("JSON")["title"], hostile);
 }
 
