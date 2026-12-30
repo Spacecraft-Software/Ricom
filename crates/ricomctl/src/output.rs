@@ -110,8 +110,8 @@ pub fn document(format: Format, value: &Value, pretty: bool) -> String {
     laid_out.unwrap_or_else(|| json_text(value)) + "\n"
 }
 
-/// Block style, with every text in double quotes: a JSON string is a YAML one too, and
-/// quoting keeps `no` and `1.0` from changing type.
+/// Block style, with every text in double quotes, keys too: a JSON string is a YAML one
+/// too, and quoting keeps `no`, `1.0` and a key like `y` from changing type.
 fn yaml(out: &mut String, value: &Value, depth: usize) {
     let indent = "  ".repeat(depth);
     let nested = |v: &Value| match v {
@@ -128,7 +128,7 @@ fn yaml(out: &mut String, value: &Value, depth: usize) {
         }
     };
     match value {
-        Value::Object(map) => map.iter().for_each(|(k, v)| entry(format!("{k}:"), v)),
+        Value::Object(map) => map.iter().for_each(|(k, v)| entry(json_text(&Value::from(k.as_str())) + ":", v)),
         Value::Array(items) => items.iter().for_each(|v| entry("-".into(), v)),
         scalar => entry(String::new(), scalar),
     }

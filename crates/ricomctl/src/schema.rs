@@ -186,6 +186,20 @@ fn exit_codes(spec: &Spec) -> Value {
     EXITS.iter().filter(|(code, _)| has(code)).map(|(code, text)| (code.to_string(), Value::from(*text))).collect()
 }
 
+/// What a command prints with `--fields`: some of the fields in `output_schema`.
+fn selected(known: &[&str], list: bool) -> Value {
+    let record = json!({ "type": "object", "propertyNames": { "enum": known }, "minProperties": 1 });
+    json!({
+        "description": "With --fields: only the named fields, each as in output_schema",
+        "type": "object",
+        "properties": {
+            "metadata": { "$ref": "#/$defs/metadata" },
+            "data": if list { json!({ "type": "array", "items": record }) } else { record },
+        },
+        "required": ["metadata", "data"],
+    })
+}
+
 /// One command in the form the CLI Standard asks for.
 fn command_schema(spec: &Spec) -> Value {
     let usage = tree(spec.path).render_usage().to_string().replace("Usage: ", "").replace(" [OPTIONS]", "");
@@ -211,6 +225,9 @@ fn command_schema(spec: &Spec) -> Value {
     schema["usage"] = usage.into();
     schema["parameters"] = checked_parameters(spec);
     schema["output_schema"] = output;
+    if let Some(known) = fields_of(spec.path).filter(|_| !spec.changes) {
+        schema["fields_output_schema"] = selected(known, data(spec.path).is_some_and(|d| d["type"] == "array"));
+    }
     if spec.changes {
         schema["dry_run_output_schema"] = json!({ "$ref": "#/$defs/plan" });
     }

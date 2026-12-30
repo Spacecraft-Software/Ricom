@@ -384,13 +384,13 @@ fn machine_formats() {
     assert_eq!(text(Format::Jsonl), "{\"id\":27262983,\"title\":\"say \\\"hi\\\", no: 1\"}\n{\"id\":27262983,\"title\":\"b\"}\n");
     assert_eq!(text(Format::Csv), "id,title\r\n27262983,\"say \"\"hi\"\", no: 1\"\r\n27262983,b\r\n");
     let yaml = text(Format::Yaml);
-    assert!(yaml.starts_with("metadata:\n  tool: \"ricomctl\"\n"), "{yaml}");
-    assert!(yaml.ends_with("data:\n  -\n    id: 27262983\n    title: \"say \\\"hi\\\", no: 1\"\n  -\n    id: 27262983\n    title: \"b\"\n"), "{yaml}");
+    assert!(yaml.starts_with("\"metadata\":\n  \"tool\": \"ricomctl\"\n"), "{yaml}");
+    assert!(yaml.ends_with("\"data\":\n  -\n    \"id\": 27262983\n    \"title\": \"say \\\"hi\\\", no: 1\"\n  -\n    \"id\": 27262983\n    \"title\": \"b\"\n"), "{yaml}");
 
     assert_eq!(output::print0(&data, "title"), "say \"hi\", no: 1\0b\0");
     let none = Answer::Windows(vec![]).data(&fields);
     assert_eq!(output::machine(Format::Csv, &json!({}), &none, &["id"]), "id\r\n");
-    assert!(output::machine(Format::Yaml, &json!({}), &none, &[]).ends_with("data: []\n"));
+    assert!(output::machine(Format::Yaml, &json!({}), &none, &[]).ends_with("\"data\": []\n"));
 }
 
 /// A title comes from another program, even a web page. Nothing it holds may reach the
@@ -510,6 +510,11 @@ fn schema_bounds_are_the_ones_enforced() {
     let size = |n: &serde_json::Value| parse(&["font", "update", "/x", "--size", &n.to_string()]).is_ok();
     assert!(size(&bound("font", "update", "size", "minimum")) && size(&bound("font", "update", "size", "maximum")));
     assert!(!size(&json!(0.09)) && !size(&json!(20.1)));
+    // The limit on a path is in bytes, which `maxLength` cannot say.
+    let long = "é".repeat(limits::PATH / 2);
+    assert!(parse(&["font", "update", &long]).is_ok() && parse(&["font", "update", &format!("{long}é")]).is_err());
+    let about = bound("font", "update", "path", "description");
+    assert!(about.as_str().is_some_and(|d| d.contains(&format!("{} bytes", limits::PATH))), "{about}");
     let seconds = |n: f64| parse(&["notify", "x", &n.to_string()]).is_ok();
     let max = bound("notification", "create", "seconds", "maximum").as_f64().expect("a number");
     assert!(seconds(0.0) && seconds(max) && !seconds(max + 1.0));

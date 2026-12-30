@@ -535,9 +535,10 @@ ricomctl describe                       # what ricomctl can do, for programs (se
 ricomctl compositor quit                # shut ricom down cleanly, after asking
 ```
 
-Changes last until the configuration is applied again. The earlier words (`list`, `inspect`, `get`,
-`set`, `animate`, `fps`, `unredir`, `font`, `notify`, `effects`, `ping`, `version`, `reload`,
-`quit`) still work as shortcuts.
+Changes last until the configuration is applied again, except whether the HUD shows: that lasts
+until you change it or ricom ends. The earlier words (`list`, `inspect`, `get`, `set`, `animate`,
+`fps`, `unredir`, `font`, `notify`, `effects`, `ping`, `version`, `reload`, `quit`) still work as
+shortcuts.
 
 **In scripts:** in a pipe, or with `AI_AGENT`, `AGENT` or `CI` set, the output is JSON:
 `{"metadata": …, "data": …}`. Choose another form with `--format json|jsonl|yaml|csv`, and only some

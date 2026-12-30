@@ -225,7 +225,8 @@ impl Server {
         assert!(path.is_file(), "no {}: run `cargo build --workspace` first", path.display());
         let out = Command::new(path)
             .args(args)
-            .arg("--json")
+            // A pipe gets JSON anyway, so a call that names a format can stay as it is.
+            .args((!args.contains(&"--format")).then_some("--json"))
             .env("DISPLAY", &self.display)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .output()
@@ -498,6 +499,28 @@ fn repeating_an_idempotent_command_changes_nothing_more() {
     }
 }
 
+/// What the notes in `ricomctl`'s `spec.rs` say about how long a change lasts.
+#[test]
+#[ignore = "needs Xvfb"]
+fn ricomctl_changes_last_as_long_as_the_help_says() {
+    let s = Server::start("lasting");
+    let _ricom = s.ricom();
+    let state = || s.ricomctl(&["compositor", "get"]).1["data"].clone();
+    let before = state();
+    for args in [&["hud", "update", "--visible", "toggle", "--auto-move", "toggle"][..], &["bypass", "update", "toggle"]] {
+        assert_eq!(s.ricomctl(args).0, 0, "{args:?}");
+    }
+    let changed = state();
+    for field in ["hud_visible", "hud_auto_move", "bypass_allowed"] {
+        assert_ne!(changed[field], before[field], "{field}");
+    }
+    assert_eq!(s.ricomctl(&["config", "apply"]).0, 0);
+    let after = state();
+    assert_eq!(after["hud_visible"], changed["hud_visible"], "applying the configuration leaves the HUD alone");
+    assert_eq!(after["hud_auto_move"], before["hud_auto_move"]);
+    assert_eq!(after["bypass_allowed"], before["bypass_allowed"]);
+}
+
 /// The examples in the help must work, and what they print must follow the schema.
 #[test]
 #[ignore = "needs Xvfb and a font"]
@@ -526,22 +549,34 @@ fn ricomctl_examples_run_and_follow_their_schema() {
                     _ => {}
                 }
             }
-            // `ricomctl` adds `--json`, and a format for tools is something else.
+            // `s.ricomctl` adds it.
             args.retain(|a| a != "--json");
-            if args.iter().any(|a| a == "--format") {
-                continue;
-            }
             let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
             let (exit, answer) = s.ricomctl(&args);
             assert_eq!(exit, example["expected_exit_code"], "{text}: {answer}");
-            let dry = args.contains(&"--dry-run");
-            let mut want = command[if dry { "dry_run_output_schema" } else { "output_schema" }].clone();
-            if let Some(at) = args.iter().position(|a| *a == "--fields") {
-                // Fewer fields than the schema requires, but no others.
-                let data = &mut want["properties"]["data"];
-                let record = if data["type"] == "array" { &mut data["items"] } else { data };
-                record["required"] = args[at + 1].split(',').collect();
-                record["additionalProperties"] = false.into();
+            if args.contains(&"--format") {
+                let tools = answer.as_array().unwrap_or_else(|| panic!("{text}: {answer}"));
+                assert!(!tools.is_empty() && tools.iter().all(|t| t["name"].is_string() && t["input_schema"].is_object()));
+                continue;
+            }
+            let fields = args.iter().position(|a| *a == "--fields").map(|at| args[at + 1]);
+            let kind = match fields {
+                Some(_) => "fields_output_schema",
+                None if args.contains(&"--dry-run") => "dry_run_output_schema",
+                None => "output_schema",
+            };
+            let mut want = command[kind].clone();
+            assert!(want.is_object(), "{text}: no {kind}");
+            if let Some(fields) = fields {
+                let data = &answer["data"];
+                let records = data.as_array().map_or_else(|| vec![data], |list| list.iter().collect());
+                for record in records {
+                    let mut keys: Vec<_> = record.as_object().expect("a record").keys().map(String::as_str).collect();
+                    let mut named: Vec<_> = fields.split(',').collect();
+                    named.sort_unstable();
+                    keys.sort_unstable();
+                    assert_eq!(keys, named, "{text}");
+                }
             }
             want["$defs"] = schema["$defs"].clone();
             if let Err(e) = jsonschema::validate(&want, &answer) {

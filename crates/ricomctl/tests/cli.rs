@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// A directory of its own for each test.
+/// A directory of its own for each test, and for each run of it.
 fn dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}"));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the test directory");
     dir
 }
@@ -285,7 +285,7 @@ fn describe_and_schema_need_no_ricom() {
     assert_eq!(brief["detected"], json!({ "agent": false, "format": "json", "color": false, "interactive": false }));
     assert_eq!(describe(&[("AI_AGENT", "claude-code_2-1-218_agent")])["detected"]["agent"], true);
     let yaml = run(&["describe", "--format", "yaml"]).stdout;
-    assert!(String::from_utf8(yaml).expect("UTF-8").contains("  format: \"yaml\"\n"));
+    assert!(String::from_utf8(yaml).expect("UTF-8").contains("  \"format\": \"yaml\"\n"));
     let commands = brief["commands"].as_array().expect("a list");
     assert!(commands.iter().any(|c| c["name"] == "ricomctl compositor quit" && c["destructive"] == true));
     assert!(!brief.to_string().contains("unredir"), "old words must not show");
@@ -294,7 +294,7 @@ fn describe_and_schema_need_no_ricom() {
     let out = run(&["schema", "window", "list"]);
     let schema: Value = serde_json::from_slice(&out.stdout).expect("JSON");
     assert_eq!(schema["command"], "ricomctl window list");
-    assert!(run(&["schema", "--format", "yaml"]).stdout.starts_with(b"$schema: \"https://"));
+    assert!(run(&["schema", "--format", "yaml"]).stdout.starts_with(b"\"$schema\": \"https://"));
     for args in [&["schema", "--format", "csv"][..], &["describe", "--fields", "x"], &["effects", "--format", "mcp"]] {
         assert_eq!(error(&run(args), 2)["code"], "INVALID_ARGUMENT");
     }

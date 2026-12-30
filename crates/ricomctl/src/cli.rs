@@ -301,7 +301,7 @@ pub enum BypassVerb {
 pub enum FontVerb {
     /// Change it, until the configuration is applied again
     Update {
-        /// A .ttf or .otf file
+        /// A .ttf or .otf file; the path has at most 4096 bytes
         #[arg(value_parser = path)]
         path: String,
         /// Size multiplier (default: the current one)
