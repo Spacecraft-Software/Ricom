@@ -223,7 +223,7 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
         }
         let detected = Detected {
             agent: mode::is_agent(&env),
-            format: if log.mode == Mode::Human { "text" } else { "json" },
+            format: if format == Some(Format::Yaml) { "yaml" } else { "json" },
             color: mode::color(when, &env, out_tty) && log.mode == Mode::Human,
             interactive: log.mode == Mode::Human && out_tty && err_tty && std::io::stdin().is_terminal(),
         };

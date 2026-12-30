@@ -519,6 +519,21 @@ fn schema_bounds_are_the_ones_enforced() {
 }
 
 #[test]
+fn schema_wants_one_of_the_hud_options() {
+    let one = schema::schema(Some("hud"), Some("update"), None).expect("a schema");
+    let ok = |value| jsonschema::is_valid(&one["parameters"], &value);
+    assert!(!ok(json!({})) && !ok(json!({ "dry_run": true })));
+    assert!(ok(json!({ "visible": "on" })) && ok(json!({ "auto_move": "off" })));
+    assert!(ok(json!({ "visible": "on", "auto_move": "off" })));
+    assert_eq!(parse(&["hud", "update"]).expect_err("no option").code, Code::MissingArgument);
+    // Providers refuse this at the top of a tool definition.
+    for format in [Format::Anthropic, Format::Openai, Format::Gemini, Format::Mcp] {
+        let tools = schema::schema(None, None, Some(format)).expect("definitions");
+        assert!(!tools.to_string().contains("anyOf"), "{format:?}");
+    }
+}
+
+#[test]
 fn tool_definitions_follow_each_provider() {
     let all = |format| schema::schema(None, None, Some(format)).expect("definitions");
     let name_ok = |name: &serde_json::Value| {

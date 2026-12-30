@@ -284,6 +284,8 @@ fn describe_and_schema_need_no_ricom() {
     let brief = describe(&[]);
     assert_eq!(brief["detected"], json!({ "agent": false, "format": "json", "color": false, "interactive": false }));
     assert_eq!(describe(&[("AI_AGENT", "claude-code_2-1-218_agent")])["detected"]["agent"], true);
+    let yaml = run(&["describe", "--format", "yaml"]).stdout;
+    assert!(String::from_utf8(yaml).expect("UTF-8").contains("  format: \"yaml\"\n"));
     let commands = brief["commands"].as_array().expect("a list");
     assert!(commands.iter().any(|c| c["name"] == "ricomctl compositor quit" && c["destructive"] == true));
     assert!(!brief.to_string().contains("unredir"), "old words must not show");

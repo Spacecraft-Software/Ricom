@@ -166,6 +166,17 @@ pub fn parameters(spec: &Spec) -> Value {
     json!({ "type": "object", "properties": properties, "required": required })
 }
 
+/// `parameters`, with the options of which at least one is needed. Tool definitions go
+/// without: providers refuse `anyOf` at the top, so there only the descriptions say it.
+fn checked_parameters(spec: &Spec) -> Value {
+    let mut parameters = parameters(spec);
+    let command = tree(spec.path);
+    for group in command.get_groups().filter(|g| g.is_required_set()) {
+        parameters["anyOf"] = group.get_args().map(|id| json!({ "required": [id.as_str()] })).collect();
+    }
+    parameters
+}
+
 fn description(spec: &Spec) -> String {
     tree(spec.path).get_about().map(ToString::to_string).unwrap_or_default()
 }
@@ -198,7 +209,7 @@ fn command_schema(spec: &Spec) -> Value {
         schema["note"] = spec.note.into();
     }
     schema["usage"] = usage.into();
-    schema["parameters"] = parameters(spec);
+    schema["parameters"] = checked_parameters(spec);
     schema["output_schema"] = output;
     if spec.changes {
         schema["dry_run_output_schema"] = json!({ "$ref": "#/$defs/plan" });
@@ -313,6 +324,7 @@ fn uppercase(mut schema: Value) -> Value {
 /// How this very call was understood, for an agent to check that it was recognized.
 pub struct Detected {
     pub agent: bool,
+    /// What this answer itself is printed in; it is never a table.
     pub format: &'static str,
     pub color: bool,
     pub interactive: bool,

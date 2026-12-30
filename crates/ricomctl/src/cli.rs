@@ -382,7 +382,7 @@ pub struct HudUpdate {
     /// Show it; at least one of the two options is needed
     #[arg(long, value_name = "STATE")]
     pub visible: Option<Switch>,
-    /// Move it to another corner every few minutes
+    /// Move it to another corner every few minutes; at least one of the two options is needed
     #[arg(long, value_name = "STATE")]
     pub auto_move: Option<Switch>,
 }
