@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What can go wrong, and the exit code and next step for each case.
 
-use clap::CommandFactory as _;
 use clap::error::ErrorKind;
 
-use crate::cli::Cli;
 use crate::text::printable;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +22,20 @@ pub enum Code {
 }
 
 impl Code {
+    pub const ALL: [Code; 11] = [
+        Code::InternalError,
+        Code::InvalidConfig,
+        Code::InvalidArgument,
+        Code::MissingArgument,
+        Code::NotFound,
+        Code::PermissionDenied,
+        Code::CompositorNotRunning,
+        Code::ProtocolMismatch,
+        Code::Timeout,
+        Code::Unavailable,
+        Code::Canceled,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Code::InternalError => "INTERNAL_ERROR",
@@ -78,7 +90,7 @@ impl Error {
 
     /// Turn a refusal of `args` by clap into ours.
     pub fn from_clap(e: &clap::Error, args: &[String]) -> Self {
-        let mut command = Cli::command();
+        let mut command = crate::cli::command();
         command.build();
         let mut deepest = &mut command;
         let mut path = String::from("ricomctl");

@@ -4,9 +4,15 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand, ValueEnum};
 
 use crate::limits;
+use crate::spec::SPECS;
+
+pub const MAINTAINER: &str = "Mohamed Hammad <Mohamed.Hammad@SpacecraftSoftware.org>";
+/// Written by `./stamp`.
+pub const BUILD: &str = include_str!("../../../build.info").trim_ascii();
+pub const HOMEPAGE: &str = "https://github.com/Spacecraft-Software/Ricom";
 
 const EXAMPLES: &str = "\
 Examples:
@@ -18,11 +24,37 @@ Examples:
   ricomctl notification create \"hello ricom\" --seconds 3
   ricomctl config apply
 
-Piped, or run by an agent or CI, the output is JSON. For text in a pipe, add --color always.";
+Piped, or run by an agent or CI, the output is JSON. For text in a pipe, add --color always.
+`ricomctl schema` tells programs about every command.";
+
+/// The command tree, with the examples and the maintainer in every help text.
+pub fn command() -> clap::Command {
+    let footer = format!("Maintained by {MAINTAINER}\n{HOMEPAGE}");
+    let version = format!("{} ({BUILD})\n{footer}", env!("CARGO_PKG_VERSION"));
+    let mut root = Cli::command().version(version).after_help(format!("{EXAMPLES}\n\n{footer}"));
+    for spec in SPECS {
+        let width = spec.examples.iter().map(|(command, _)| command.len()).max().unwrap_or(0);
+        let examples = spec.examples.iter().map(|(command, what)| format!("  {command:<width$}  # {what}\n"));
+        let note = if spec.note.is_empty() { String::new() } else { format!("{}\n\n", spec.note) };
+        let help = format!("{note}Examples:\n{}\n{footer}", examples.collect::<String>());
+        root = match spec.path.split_once(' ') {
+            Some((noun, verb)) => {
+                root.mut_subcommand(noun, |n| n.after_help(footer.clone()).mut_subcommand(verb, |v| v.after_help(help)))
+            }
+            None => root.mut_subcommand(spec.path, |c| c.after_help(help)),
+        };
+    }
+    root
+}
+
+/// Parse a whole command line, program name included.
+pub fn parse<T: Into<std::ffi::OsString> + Clone>(args: impl IntoIterator<Item = T>) -> Result<Cli, clap::Error> {
+    Cli::from_arg_matches(&command().try_get_matches_from(args)?)
+}
 
 /// Control a running ricom compositor
 #[derive(Debug, Parser)]
-#[command(name = "ricomctl", version, after_help = EXAMPLES)]
+#[command(name = "ricomctl", version)]
 pub struct Cli {
     #[command(flatten)]
     pub global: Global,
@@ -87,6 +119,22 @@ pub enum Format {
     Jsonl,
     Yaml,
     Csv,
+    // Tool definitions for a model; for `schema` alone.
+    #[value(hide = true)]
+    Anthropic,
+    #[value(hide = true)]
+    Openai,
+    #[value(hide = true)]
+    Gemini,
+    #[value(hide = true)]
+    Mcp,
+}
+
+impl Format {
+    /// Whether this is a form for tool definitions rather than for data.
+    pub fn is_provider(self) -> bool {
+        matches!(self, Format::Anthropic | Format::Openai | Format::Gemini | Format::Mcp)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -156,6 +204,17 @@ pub enum Noun {
     /// The effects ricom knows
     #[command(subcommand)]
     Effect(EffectVerb),
+    /// Print the JSON Schema of every command, or of some
+    ///
+    /// Also as tool definitions for a model: --format anthropic, openai, gemini or mcp.
+    Schema {
+        /// Only the commands of this noun
+        noun: Option<String>,
+        /// Only this one of them
+        verb: Option<String>,
+    },
+    /// Print what ricomctl can do, in brief, for programs
+    Describe,
 
     // The words from before the nouns. Upstream's documentation still uses them.
     #[command(hide = true)]
@@ -232,7 +291,10 @@ pub enum HudVerb {
 #[derive(Debug, Subcommand)]
 pub enum BypassVerb {
     /// Allow it (on), or always composite so that effects show (off)
-    Update { state: Switch },
+    Update {
+        /// Whether to allow it
+        state: Switch,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -252,6 +314,7 @@ pub enum FontVerb {
 pub enum NotificationVerb {
     /// Show a message
     Create {
+        /// What to say
         #[arg(value_parser = text)]
         text: String,
         /// How long to show it (default: as configured)
@@ -292,6 +355,7 @@ pub struct Animate {
     /// Window id, in decimal or 0x hex
     #[arg(value_name = "WINDOW", value_parser = window_id)]
     pub id: proto::WinId,
+    /// What to play
     #[arg(value_parser = clap::builder::PossibleValuesParser::new(proto::EFFECTS))]
     pub effect: String,
     /// Effect parameters; see `ricomctl effect list`
@@ -301,6 +365,7 @@ pub struct Animate {
 
 #[derive(Debug, Args)]
 pub struct TransitionUpdate {
+    /// When to play it
     #[arg(value_parser = clap::builder::PossibleValuesParser::new(["open", "close", "show", "hide", "move", "focus"]))]
     pub event: String,
     /// An effect from `ricomctl effect list`, or another preset such as fade or none
@@ -314,7 +379,7 @@ pub struct TransitionUpdate {
 #[derive(Debug, Args)]
 #[group(required = true, multiple = true)]
 pub struct HudUpdate {
-    /// Show it
+    /// Show it; at least one of the two options is needed
     #[arg(long, value_name = "STATE")]
     pub visible: Option<Switch>,
     /// Move it to another corner every few minutes

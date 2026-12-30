@@ -14,20 +14,23 @@ mod output;
 mod plan;
 mod record;
 mod run;
+mod schema;
+mod spec;
 mod text;
 
 use std::io::{BufRead as _, ErrorKind, IsTerminal as _, Read as _, Write as _};
 use std::process::ExitCode;
 
-use clap::Parser as _;
+use clap::error::ErrorKind as ClapKind;
 use serde_json::json;
 
 use action::Action;
-use cli::{Cli, Format, Global, When};
+use cli::{Cli, Format, Global, HOMEPAGE, MAINTAINER, When};
 use client::Client;
 use error::{Code, Error};
 use mode::{Mode, Severity};
-use run::Answer;
+use run::{Answer, Call};
+use schema::Detected;
 use text::quote;
 
 /// Where messages go: always stderr, so that stdout holds nothing but data.
@@ -112,8 +115,16 @@ fn main() -> ExitCode {
         floor: Severity::Ok,
         command: ["ricomctl".to_string()].into_iter().chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" "),
     };
-    let result = match Cli::try_parse_from(std::iter::once("ricomctl".into()).chain(raw)) {
+    let result = match cli::parse(std::iter::once("ricomctl".into()).chain(raw)) {
         Ok(cli) => execute(cli, &args, &mut log, out_tty, err_tty),
+        // A pipe alone does not count here: `ricomctl --version` is what packaging tools read.
+        Err(e) if e.kind() == ClapKind::DisplayVersion && format.is_some() => {
+            let mut metadata = output::metadata("ricomctl --version", false);
+            metadata["maintainer"] = MAINTAINER.into();
+            metadata["website"] = HOMEPAGE.into();
+            let data = json!({ "version": env!("CARGO_PKG_VERSION"), "build": cli::BUILD });
+            print(&output::machine(format.unwrap_or(Format::Json), &metadata, &data, &["version", "build"]))
+        }
         // Help and version.
         Err(e) if !e.use_stderr() => {
             let text = e.render();
@@ -176,7 +187,15 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
     // Reading changes nothing, so a dry run of it just reads; only the message on the screen goes.
     let plan = if global.dry_run { plan::plan(&action) } else { None };
     log.command = action.command() + if global.dry_run { " --dry-run" } else { "" };
-    let known = if plan.is_some() { plan::FIELDS } else { record::fields(&action) };
+    let bare = matches!(action, Action::Schema { .. } | Action::Describe);
+    if bare && (global.print0 || !global.fields.is_empty() || matches!(format, Some(Format::Jsonl | Format::Csv))) {
+        let message = format!("`{}` prints one whole document, in JSON or YAML", action.path());
+        return Err(Error::usage(message, log.command.clone()));
+    }
+    if format.is_some_and(Format::is_provider) && !matches!(action, Action::Schema { .. }) {
+        return Err(Error::usage("that format is only for `schema`", format!("{} --json", log.command)));
+    }
+    let known = if plan.is_some() { plan::FIELDS } else { record::fields_of(action.path()).unwrap_or_default() };
     if let Some(bad) = global.fields.iter().find(|f| !known.contains(&f.as_str())) {
         let hint = format!("{} --fields {}", log.command, known.join(","));
         return Err(Error::usage(format!("unknown field `{bad}`"), hint));
@@ -202,11 +221,20 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
         if action == Action::CompositorQuit && !global.yes {
             confirm(&client, log.mode == Mode::Human && out_tty && err_tty)?;
         }
-        run::run(action, client)?
+        let detected = Detected {
+            agent: mode::is_agent(&env),
+            format: if log.mode == Mode::Human { "text" } else { "json" },
+            color: mode::color(when, &env, out_tty) && log.mode == Mode::Human,
+            interactive: log.mode == Mode::Human && out_tty && err_tty && std::io::stdin().is_terminal(),
+        };
+        run::run(action, client, &Call { format, detected })?
     };
     let data = answer.data(&global.fields);
     if global.print0 {
         return print(&output::print0(&data, global.fields.first().map_or(known[0], String::as_str)));
+    }
+    if let (Mode::Machine(format), true) = (log.mode, bare) {
+        return print(&output::document(format, &data, false));
     }
     match log.mode {
         Mode::Machine(format) => {
@@ -227,7 +255,7 @@ fn execute(cli: Cli, args: &[String], log: &mut Log, out_tty: bool, err_tty: boo
                     return Ok(());
                 }
             }
-            print(&if accessible || !global.fields.is_empty() {
+            print(&if (accessible && !bare) || !global.fields.is_empty() {
                 output::lines(&data)
             } else {
                 output::human(&answer, mode::color(when, &env, out_tty))

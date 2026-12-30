@@ -498,6 +498,59 @@ fn repeating_an_idempotent_command_changes_nothing_more() {
     }
 }
 
+/// The examples in the help must work, and what they print must follow the schema.
+#[test]
+#[ignore = "needs Xvfb and a font"]
+fn ricomctl_examples_run_and_follow_their_schema() {
+    let s = Server::start("examples");
+    let _ricom = s.ricom();
+    let id = s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    let (_, schema) = s.ricomctl(&["schema"]);
+    let mut commands = schema["commands"].as_array().expect("a list").clone();
+    // The one that ends ricom goes last.
+    commands.sort_by_key(|c| c["destructive"].as_bool());
+    let font = test_font();
+    for command in &commands {
+        for example in command["examples"].as_array().expect("a list") {
+            let text = example["command"].as_str().expect("a command");
+            // Only the examples with a message quote anything: one argument each.
+            let mut args: Vec<String> = Vec::new();
+            for (i, part) in text.split('"').enumerate() {
+                if i % 2 == 1 { args.push(part.into()) } else { args.extend(part.split_whitespace().map(String::from)) }
+            }
+            for arg in &mut args {
+                match arg.as_str() {
+                    "0x1a00007" => *arg = format!("{id:#x}"),
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" => *arg = font.to_str().expect("UTF-8").into(),
+                    _ => {}
+                }
+            }
+            // `ricomctl` adds `--json`, and a format for tools is something else.
+            args.retain(|a| a != "--json");
+            if args.iter().any(|a| a == "--format") {
+                continue;
+            }
+            let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+            let (exit, answer) = s.ricomctl(&args);
+            assert_eq!(exit, example["expected_exit_code"], "{text}: {answer}");
+            let dry = args.contains(&"--dry-run");
+            let mut want = command[if dry { "dry_run_output_schema" } else { "output_schema" }].clone();
+            if let Some(at) = args.iter().position(|a| *a == "--fields") {
+                // Fewer fields than the schema requires, but no others.
+                let data = &mut want["properties"]["data"];
+                let record = if data["type"] == "array" { &mut data["items"] } else { data };
+                record["required"] = args[at + 1].split(',').collect();
+                record["additionalProperties"] = false.into();
+            }
+            want["$defs"] = schema["$defs"].clone();
+            if let Err(e) = jsonschema::validate(&want, &answer) {
+                panic!("{text}: {e}: {answer}");
+            }
+        }
+    }
+}
+
 /// A usable font: `RICOM_TEST_FONT`, else where Debian's `fonts-dejavu-core` puts one.
 fn test_font() -> PathBuf {
     let path = std::env::var_os("RICOM_TEST_FONT")

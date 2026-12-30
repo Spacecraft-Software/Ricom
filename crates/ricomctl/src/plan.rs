@@ -3,14 +3,17 @@
 //! What a command would do, for `--dry-run`. Made from the command line alone: ricom is not
 //! asked, so whether a window or a file exists is not checked.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::action::{Action, font_path};
 use crate::cli::Switch;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Plan {
+    /// Each with an `action`, a `target` and the values to set.
+    #[schemars(with = "Vec<serde_json::Map<String, Value>>")]
     pub actions: Vec<Value>,
     /// Whether running it again changes nothing more.
     pub idempotent: bool,
@@ -36,7 +39,9 @@ pub fn plan(action: &Action) -> Option<Plan> {
         | Action::WindowList
         | Action::WindowGet(_)
         | Action::TransitionList
-        | Action::EffectList => return None,
+        | Action::EffectList
+        | Action::Schema { .. }
+        | Action::Describe => return None,
         Action::CompositorQuit => (vec![json!({ "action": "quit", "target": "compositor" })], "shut ricom down".into()),
         Action::ConfigApply => (
             vec![json!({ "action": "apply", "target": "config" })],

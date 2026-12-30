@@ -11,7 +11,7 @@ use record::{Compositor, Transition, Window};
 fn parse(args: &[&str]) -> Result<Cli, Error> {
     let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     let all = std::iter::once("ricomctl".to_string()).chain(args.iter().cloned());
-    Cli::try_parse_from(all).map_err(|e| Error::from_clap(&e, &args))
+    cli::parse(all).map_err(|e| Error::from_clap(&e, &args))
 }
 
 fn action(args: &[&str]) -> Action {
@@ -357,7 +357,7 @@ fn field_names_match_the_records() {
         (Action::TransitionList, Answer::Transitions(vec![transition()])),
         (Action::EffectList, Answer::Effects(record::effects())),
     ] {
-        assert_eq!(keys(&answer.data(&[])), record::fields(&action), "{action:?}");
+        assert_eq!(Some(keys(&answer.data(&[]))), record::fields_of(action.path()).map(|f| f.iter().map(ToString::to_string).collect()), "{action:?}");
     }
 }
 
@@ -434,4 +434,119 @@ fn accessible_text_has_no_tables_or_drawings() {
     let effects = output::lines(&Answer::Effects(record::effects()).data(&[]));
     assert!(!effects.contains(['┌', '│', '╲', '{', '[']), "{effects}");
     assert!(effects.contains("name degrees, description rotation in degrees"), "{effects}");
+}
+
+/// Every command that is shown, as its path.
+fn shown_commands() -> Vec<String> {
+    let mut paths = Vec::new();
+    for noun in cli::command().get_subcommands().filter(|c| !c.is_hide_set()) {
+        let verbs: Vec<_> = noun.get_subcommands().map(|v| format!("{} {}", noun.get_name(), v.get_name())).collect();
+        if verbs.is_empty() { paths.push(noun.get_name().to_string()) } else { paths.extend(verbs) }
+    }
+    paths
+}
+
+#[test]
+fn every_command_is_specified() {
+    let mut shown = shown_commands();
+    let mut specified: Vec<_> = spec::SPECS.iter().map(|s| s.path.to_string()).collect();
+    shown.sort();
+    specified.sort();
+    assert_eq!(shown, specified);
+    for s in spec::SPECS {
+        assert!(s.examples.len() >= 2, "{}", s.path);
+        assert!(s.examples.iter().any(|(command, _)| command.contains(" --json")), "{}", s.path);
+        assert!(s.exits.iter().all(|e| spec::EXITS.iter().any(|(code, _)| code == e)), "{}", s.path);
+        for (command, _) in s.examples {
+            // Typed by hand, so quoted as a person would.
+            let words = unquote(&command.replace('"', "'"));
+            let words: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+            let action = action(&words);
+            assert_eq!(action.path(), s.path, "{command}");
+            let plan = plan::plan(&action);
+            assert_eq!(plan.is_some(), s.changes, "{command}");
+            // A command that can always be repeated must say so in its plan too.
+            assert!(!s.idempotent || plan.is_none_or(|p| p.idempotent), "{command}");
+        }
+    }
+    for code in Code::ALL {
+        let text = spec::EXITS.iter().find(|(exit, _)| *exit == code.exit()).expect("a meaning").1;
+        assert!(text.contains(code.name()), "{} is missing from exit {}", code.name(), code.exit());
+    }
+}
+
+#[test]
+fn schemas_are_valid_and_complete() {
+    let whole = schema::schema(None, None, None).expect("a schema");
+    assert!(jsonschema::meta::is_valid(&whole));
+    assert_eq!(whole["commands"].as_array().expect("a list").len(), spec::SPECS.len());
+    for s in spec::SPECS {
+        let (noun, verb) = s.path.split_once(' ').map_or((s.path, None), |(n, v)| (n, Some(v)));
+        let one = schema::schema(Some(noun), verb, None).expect("a schema");
+        for part in [&one, &one["parameters"], &one["output_schema"]] {
+            assert!(jsonschema::meta::is_valid(part), "{}: {part}", s.path);
+        }
+        for (name, value) in one["parameters"]["properties"].as_object().expect("properties") {
+            assert!(value["type"].is_string(), "{} {name}", s.path);
+            assert!(value["description"].as_str().is_some_and(|d| !d.is_empty()), "{} {name}", s.path);
+        }
+        let Some(data) = schema::data(s.path) else { continue };
+        let record = if data["type"] == "array" { &data["items"] } else { &data };
+        let names: Vec<_> = record["properties"].as_object().expect("fields").keys().map(String::as_str).collect();
+        assert_eq!(Some(&names[..]), record::fields_of(s.path), "{}", s.path);
+        assert_eq!(record["required"].as_array().expect("required").len(), names.len(), "{}", s.path);
+    }
+    let title = &schema::data("window list").expect("a schema")["items"]["properties"]["title"];
+    assert_eq!(title["x-untrusted"], true);
+    assert_eq!(schema::schema(Some("lunch"), None, None).expect_err("no such noun").code, Code::InvalidArgument);
+}
+
+/// The schema and the parser must agree on what is in range.
+#[test]
+fn schema_bounds_are_the_ones_enforced() {
+    let bound = |noun: &str, verb: &str, name: &str, key: &str| {
+        schema::schema(Some(noun), Some(verb), None).expect("a schema")["parameters"]["properties"][name][key].clone()
+    };
+    let size = |n: &serde_json::Value| parse(&["font", "update", "/x", "--size", &n.to_string()]).is_ok();
+    assert!(size(&bound("font", "update", "size", "minimum")) && size(&bound("font", "update", "size", "maximum")));
+    assert!(!size(&json!(0.09)) && !size(&json!(20.1)));
+    let seconds = |n: f64| parse(&["notify", "x", &n.to_string()]).is_ok();
+    let max = bound("notification", "create", "seconds", "maximum").as_f64().expect("a number");
+    assert!(seconds(0.0) && seconds(max) && !seconds(max + 1.0));
+    assert_eq!(bound("notification", "create", "text", "maxLength"), limits::TEXT);
+    assert_eq!(bound("window", "animate", "id", "maximum"), u32::MAX);
+    assert_eq!(bound("window", "animate", "effect", "enum"), json!(proto::EFFECTS));
+}
+
+#[test]
+fn tool_definitions_follow_each_provider() {
+    let all = |format| schema::schema(None, None, Some(format)).expect("definitions");
+    let name_ok = |name: &serde_json::Value| {
+        let name = name.as_str().expect("a name");
+        name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let anthropic = all(Format::Anthropic);
+    for tool in anthropic.as_array().expect("a list") {
+        assert!(name_ok(&tool["name"]) && jsonschema::meta::is_valid(&tool["input_schema"]), "{tool}");
+        assert!(tool["description"].as_str().is_some_and(|d| d.len() <= 1024), "{tool}");
+    }
+    let mcp = all(Format::Mcp);
+    assert_eq!(mcp["tools"][0]["inputSchema"], anthropic[0]["input_schema"]);
+    for tool in all(Format::Openai).as_array().expect("a list") {
+        let parameters = &tool["function"]["parameters"];
+        assert!(name_ok(&tool["function"]["name"]) && tool["function"]["strict"] == true, "{tool}");
+        assert!(jsonschema::meta::is_valid(parameters), "{tool}");
+        let names: Vec<_> = parameters["properties"].as_object().expect("properties").keys().collect();
+        assert_eq!(json!(names), parameters["required"], "{tool}");
+        assert_eq!(parameters["additionalProperties"], false);
+        assert!(!parameters.to_string().contains("maxLength"), "{tool}");
+    }
+    for tool in all(Format::Gemini)["function_declarations"].as_array().expect("a list") {
+        let text = tool.to_string();
+        assert!(name_ok(&tool["name"]) && !text.contains("\"type\":\"string\"") && !text.contains("anyOf"), "{tool}");
+        assert_eq!(tool["parameters"]["type"], "OBJECT");
+    }
+    // One command is one definition, ready to paste.
+    let one = schema::schema(Some("window"), Some("list"), Some(Format::Anthropic)).expect("a definition");
+    assert_eq!(one["name"], "ricomctl_window_list");
 }
