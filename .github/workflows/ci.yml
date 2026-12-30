@@ -57,3 +57,13 @@ jobs:
       # ricom against a real X server.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libegl1 libgl1-mesa-dri libx11-6 fonts-dejavu-core
       - run: cargo test --test x11 -- --ignored
+      # The runner has jq and PowerShell, but no Nushell. One toolchain is enough here.
+      - if: matrix.toolchain == 'stable'
+        env:
+          NU: nu-0.118.0-x86_64-unknown-linux-musl
+          NU_SHA256: e092c5e6ce99401850b12cc7e8e7ff642c5f976db13130e2a2add7e4f2b87b56
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nu.tar.gz" "https://github.com/nushell/nushell/releases/download/0.118.0/$NU.tar.gz"
+          echo "$NU_SHA256  $RUNNER_TEMP/nu.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nu.tar.gz" -C "$RUNNER_TEMP" "$NU/nu"
+          PATH="$RUNNER_TEMP/$NU:$PATH" sh tests/shells.sh

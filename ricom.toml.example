@@ -7,7 +7,7 @@
 # page-flip straight to the display (compositor cost ~0). Set to false to always
 # composite — even when a single fullscreen window is the only thing on screen (so
 # animations/effects still show on it). Toggle live (session-only) with:
-#   ricomctl unredir on|off|toggle
+#   ricomctl bypass update on|off|toggle
 unredir = true
 
 # Repaint only the region that changed each frame (buffer-age partial repaint);
@@ -62,8 +62,8 @@ default_opacity = 1.0
 #   ripple   radial "drop in a lake" — per-pixel refraction from the centre out (GPU)
 #   drain    whirlpool — content spirals + shrinks into a vanishing point, no self-fade (GPU)
 [anim]
-# Tip: set any of these live with `ricomctl set <open|close|show|hide|move|focus> <effect> [k=v…]`
-# (session-only — a `ricomctl reload`/SIGHUP reverts to this file). `ricomctl effects` lists params.
+# Tip: set any of these live with `ricomctl transition update <open|close|show|hide|move|focus> <effect> [k=v…]`
+# (session-only — a `ricomctl config apply`/SIGHUP reverts to this file). `ricomctl effect list` lists params.
 open  = "pop"           # window appears (first map, or a map after a close)
 close = "fade"          # window goes for good (destroyed / withdrawn; any unmap with no WM)
 show  = "fade"          # the WM brings back a window it hid (workspace switch, un-minimise)
@@ -137,7 +137,7 @@ focus = "ewmh"      # focus source: "ewmh" = root _NET_ACTIVE_WINDOW (needs an E
                     # mouse / XSetInputFocus — but still needs something to move X focus)
 
 [osd]
-# On-screen toast shown by `ricomctl notify "text" [secs]` — a top-center banner
+# On-screen toast shown by `ricomctl notification create "text" [--seconds N]` — a top-center banner
 # whose text is drawn in the [font] face below. `open`/`close` pick how it
 # appears/disappears.
 enabled = true      # false = ignore notify requests
@@ -174,7 +174,7 @@ scale = 1.0              # size multiplier on top of automatic screen-height sca
 outline = false          # outline the HUD text (using the [font] outline/shadow style) so it
                          # reads without the panel; false = plain text (panel gives contrast)
 auto_move = true         # every auto_move_interval seconds the HUD fades out, then back in at a
-                         # random different corner (live toggle: ricomctl fps auto on|off|toggle)
+                         # random different corner (live toggle: ricomctl hud update --auto-move on|off|toggle)
 auto_move_interval = 300.0        # seconds between auto-hops (300 = 5 min)
 auto_move_duration = 0.6          # duration of one hop (fade out, then in), in seconds
 auto_move_avoid = []              # corners the auto-hop must NEVER land on, e.g. ["bottom-left"]
@@ -185,7 +185,7 @@ auto_move_avoid = []              # corners the auto-hop must NEVER land on, e.g
 # figures are logged on demand via  kill -USR1 $(pidof ricom)
 
 [font]
-# On-screen text (the FPS HUD, OSD toasts, `ricomctl notify`) is rasterised at
+# On-screen text (the FPS HUD, OSD toasts, `ricomctl notification create`) is rasterised at
 # runtime from this TrueType font, so titles/messages render in any script the
 # font covers (not just ASCII). There is NO built-in fallback face: if `path` is
 # empty or not a usable .ttf, on-screen text is simply disabled — the compositor

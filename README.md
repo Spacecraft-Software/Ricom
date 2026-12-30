@@ -567,7 +567,7 @@ a window or file that does not exist goes unnoticed. The plan also says whether 
 **For programs and agents:** `ricomctl describe` lists every command in brief, and
 `ricomctl schema [noun [verb]]` gives the JSON Schema of its values and output, its exit codes and
 examples. `--format anthropic|openai|gemini|mcp` turns that into tool definitions for a model. Both
-work without a running ricom.
+work without a running ricom. [`SKILL.md`](SKILL.md) teaches an agent to use `ricomctl`.
 
 **Accessible output:** `--accessible` or `SPACECRAFT_A11Y=1` prints plain labeled lines, without
 tables or drawings.

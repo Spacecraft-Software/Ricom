@@ -23,6 +23,7 @@ cargo build --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test --test x11 -- --ignored   # against a real X server; needs Xvfb on PATH
+sh tests/shells.sh                  # reads ricomctl's JSON with jq, Nushell and PowerShell
 cargo audit
 reuse lint
 ```
@@ -86,6 +87,8 @@ reuse lint
   needs its type and bounds in `schema::value_schema`. The tests run every example in `spec.rs`.
 - A command that changes something needs a plan in `plan.rs`, which says whether it can be repeated
   safely. Put the bound of a new value in `limits.rs`, or in `proto` if ricom checks it too.
+- `SKILL.md` teaches an agent to use `ricomctl`. It names commands, exit codes and lifetimes, so
+  change it with them.
 - The old command words are hidden shortcuts. Output, hints and errors name the new ones.
 - Text from another program, such as a window title, reaches a terminal only escaped or through
   `text::printable`.
@@ -102,7 +105,6 @@ reuse lint
 Against The Steelbore Standard and the CLI Standard; ricom makes no conformance claim yet.
 
 - `ricomctl` has no MCP server, by decision: `schema --format mcp` gives the tool definitions.
-- `SKILL.md` is missing.
 - `schema` prints the CLI Standard's shape by default. The agentic layer asks for Anthropic's; that
   is `--format anthropic`.
 - `ricomctl` has no `--format explore`, by decision: a handful of windows needs no browser.
