@@ -54,6 +54,7 @@ impl Answer {
             Answer::Transitions(t) => json!(t),
             Answer::Effects(e) => json!(e),
             Answer::Plan(p) => json!(p),
+            Answer::Document(d) => d.clone(),
             Answer::Done { state, .. } => state.clone(),
         };
         if !fields.is_empty() {
@@ -83,13 +84,8 @@ fn records(data: &Value) -> &[Value] {
 pub fn machine(format: Format, metadata: &Value, data: &Value, columns: &[&str]) -> String {
     let envelope = || json!({ "metadata": metadata, "data": data });
     match format {
-        Format::Json => json_text(&envelope()) + "\n",
         Format::Jsonl => records(data).iter().map(|r| json_text(r) + "\n").collect(),
-        Format::Yaml => {
-            let mut out = String::new();
-            yaml(&mut out, &envelope(), 0);
-            out
-        }
+        Format::Yaml => document(Format::Yaml, &envelope(), false),
         Format::Csv => {
             let row = |cells: Vec<String>| cells.join(",") + "\r\n";
             let mut out = row(columns.iter().map(|c| csv_cell(c)).collect());
@@ -98,11 +94,24 @@ pub fn machine(format: Format, metadata: &Value, data: &Value, columns: &[&str])
             }
             out
         }
+        // The others are only for `schema`, which prints a bare document.
+        _ => document(Format::Json, &envelope(), false),
     }
 }
 
-/// Block style, with every text in double quotes: a JSON string is a YAML one too, and
-/// quoting keeps `no` and `1.0` from changing type.
+/// A whole document without an envelope, in YAML or JSON; `pretty` lays it out for people.
+pub fn document(format: Format, value: &Value, pretty: bool) -> String {
+    if format == Format::Yaml {
+        let mut out = String::new();
+        yaml(&mut out, value, 0);
+        return out;
+    }
+    let laid_out = if pretty { serde_json::to_string_pretty(value).ok() } else { None };
+    laid_out.unwrap_or_else(|| json_text(value)) + "\n"
+}
+
+/// Block style, with every text in double quotes, keys too: a JSON string is a YAML one
+/// too, and quoting keeps `no`, `1.0` and a key like `y` from changing type.
 fn yaml(out: &mut String, value: &Value, depth: usize) {
     let indent = "  ".repeat(depth);
     let nested = |v: &Value| match v {
@@ -119,7 +128,7 @@ fn yaml(out: &mut String, value: &Value, depth: usize) {
         }
     };
     match value {
-        Value::Object(map) => map.iter().for_each(|(k, v)| entry(format!("{k}:"), v)),
+        Value::Object(map) => map.iter().for_each(|(k, v)| entry(json_text(&Value::from(k.as_str())) + ":", v)),
         Value::Array(items) => items.iter().for_each(|v| entry("-".into(), v)),
         scalar => entry(String::new(), scalar),
     }
@@ -184,6 +193,7 @@ pub fn human(answer: &Answer, color: bool) -> String {
         Answer::Transitions(t) => transitions(t, color),
         Answer::Effects(e) => effects(e),
         Answer::Plan(p) => printable(&p.summary) + "\n",
+        Answer::Document(d) => document(Format::Json, d, true),
         // Said on stderr instead.
         Answer::Done { .. } => String::new(),
     }

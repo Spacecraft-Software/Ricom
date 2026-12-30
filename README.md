@@ -531,12 +531,14 @@ ricomctl window animate 0x1a00007 drain depth=1  # drain to a point and hold; th
 ricomctl transition list                # each transition's effect, and the built-in default
 ricomctl transition update close drain turns=3   # choose a transition's effect
 ricomctl effect list                    # schematic (start → middle → end) + params for every effect
+ricomctl describe                       # what ricomctl can do, for programs (see also `schema`)
 ricomctl compositor quit                # shut ricom down cleanly, after asking
 ```
 
-Changes last until the configuration is applied again. The earlier words (`list`, `inspect`, `get`,
-`set`, `animate`, `fps`, `unredir`, `font`, `notify`, `effects`, `ping`, `version`, `reload`,
-`quit`) still work as shortcuts.
+Changes last until the configuration is applied again, except whether the HUD shows: that lasts
+until you change it or ricom ends. The earlier words (`list`, `inspect`, `get`, `set`, `animate`,
+`fps`, `unredir`, `font`, `notify`, `effects`, `ping`, `version`, `reload`, `quit`) still work as
+shortcuts.
 
 **In scripts:** in a pipe, or with `AI_AGENT`, `AGENT` or `CI` set, the output is JSON:
 `{"metadata": …, "data": …}`. Choose another form with `--format json|jsonl|yaml|csv`, and only some
@@ -561,6 +563,11 @@ the screen unless you add `--toast`.
 a window or file that does not exist goes unnoticed. The plan also says whether the command is
 `idempotent`, that is, safe to run again. `compositor quit` asks for confirmation; in a script, add
 `--yes`.
+
+**For programs and agents:** `ricomctl describe` lists every command in brief, and
+`ricomctl schema [noun [verb]]` gives the JSON Schema of its values and output, its exit codes and
+examples. `--format anthropic|openai|gemini|mcp` turns that into tool definitions for a model. Both
+work without a running ricom.
 
 **Accessible output:** `--accessible` or `SPACECRAFT_A11Y=1` prints plain labeled lines, without
 tables or drawings.

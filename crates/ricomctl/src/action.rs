@@ -30,6 +30,8 @@ pub enum Action {
     FontUpdate { path: String, size: Option<f32> },
     NotificationCreate { text: String, seconds: Option<f64> },
     EffectList,
+    Schema { noun: Option<String>, verb: Option<String> },
+    Describe,
 }
 
 /// Refuse a parameter given twice: ricom takes the first for one command, the last for another.
@@ -73,30 +75,38 @@ impl TryFrom<Noun> for Action {
                 Action::NotificationCreate { text, seconds }
             }
             Noun::Effect(EffectVerb::List) | Noun::Effects => Action::EffectList,
+            Noun::Schema { noun, verb } => Action::Schema { noun, verb },
+            Noun::Describe => Action::Describe,
         })
     }
 }
 
 impl Action {
+    /// The words that name the command, as in `spec`.
+    pub fn path(&self) -> &'static str {
+        match self {
+            Action::CompositorGet { .. } => "compositor get",
+            Action::CompositorQuit => "compositor quit",
+            Action::ConfigApply => "config apply",
+            Action::WindowList => "window list",
+            Action::WindowGet(_) => "window get",
+            Action::WindowAnimate { .. } => "window animate",
+            Action::TransitionList => "transition list",
+            Action::TransitionUpdate { .. } => "transition update",
+            Action::HudUpdate { .. } => "hud update",
+            Action::BypassUpdate(_) => "bypass update",
+            Action::FontUpdate { .. } => "font update",
+            Action::NotificationCreate { .. } => "notification create",
+            Action::EffectList => "effect list",
+            Action::Schema { .. } => "schema",
+            Action::Describe => "describe",
+        }
+    }
+
     /// The command in its current words, ready to run again.
     pub fn command(&self) -> String {
-        let mut words: Vec<String> = vec!["ricomctl".into()];
+        let mut words = vec!["ricomctl".to_string(), self.path().to_string()];
         let mut push = |s: &str| words.push(quote(s));
-        match self {
-            Action::CompositorGet { .. } => ["compositor", "get"].map(&mut push),
-            Action::CompositorQuit => ["compositor", "quit"].map(&mut push),
-            Action::ConfigApply => ["config", "apply"].map(&mut push),
-            Action::WindowList => ["window", "list"].map(&mut push),
-            Action::WindowGet(_) => ["window", "get"].map(&mut push),
-            Action::WindowAnimate { .. } => ["window", "animate"].map(&mut push),
-            Action::TransitionList => ["transition", "list"].map(&mut push),
-            Action::TransitionUpdate { .. } => ["transition", "update"].map(&mut push),
-            Action::HudUpdate { .. } => ["hud", "update"].map(&mut push),
-            Action::BypassUpdate(_) => ["bypass", "update"].map(&mut push),
-            Action::FontUpdate { .. } => ["font", "update"].map(&mut push),
-            Action::NotificationCreate { .. } => ["notification", "create"].map(&mut push),
-            Action::EffectList => ["effect", "list"].map(&mut push),
-        };
         match self {
             Action::WindowGet(id) => push(&format!("{id:#x}")),
             Action::WindowAnimate { id, effect, params } => {
@@ -117,6 +127,7 @@ impl Action {
                     }
                 }
             }
+            Action::Schema { noun, verb } => [noun, verb].into_iter().flatten().for_each(|w| push(w)),
             Action::BypassUpdate(state) => push(state.word()),
             Action::FontUpdate { path, size } => {
                 push(path);

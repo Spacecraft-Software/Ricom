@@ -225,7 +225,8 @@ impl Server {
         assert!(path.is_file(), "no {}: run `cargo build --workspace` first", path.display());
         let out = Command::new(path)
             .args(args)
-            .arg("--json")
+            // A pipe gets JSON anyway, so a call that names a format can stay as it is.
+            .args((!args.contains(&"--format")).then_some("--json"))
             .env("DISPLAY", &self.display)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .output()
@@ -495,6 +496,93 @@ fn repeating_an_idempotent_command_changes_nothing_more() {
     // The others say so.
     for args in [&["hud", "update", "--visible", "toggle"][..], &["notification", "create", "hi"]] {
         assert_eq!(data(&[args, &["--dry-run"]].concat())["idempotent"], false, "{args:?}");
+    }
+}
+
+/// What the notes in `ricomctl`'s `spec.rs` say about how long a change lasts.
+#[test]
+#[ignore = "needs Xvfb"]
+fn ricomctl_changes_last_as_long_as_the_help_says() {
+    let s = Server::start("lasting");
+    let _ricom = s.ricom();
+    let state = || s.ricomctl(&["compositor", "get"]).1["data"].clone();
+    let before = state();
+    for args in [&["hud", "update", "--visible", "toggle", "--auto-move", "toggle"][..], &["bypass", "update", "toggle"]] {
+        assert_eq!(s.ricomctl(args).0, 0, "{args:?}");
+    }
+    let changed = state();
+    for field in ["hud_visible", "hud_auto_move", "bypass_allowed"] {
+        assert_ne!(changed[field], before[field], "{field}");
+    }
+    assert_eq!(s.ricomctl(&["config", "apply"]).0, 0);
+    let after = state();
+    assert_eq!(after["hud_visible"], changed["hud_visible"], "applying the configuration leaves the HUD alone");
+    assert_eq!(after["hud_auto_move"], before["hud_auto_move"]);
+    assert_eq!(after["bypass_allowed"], before["bypass_allowed"]);
+}
+
+/// The examples in the help must work, and what they print must follow the schema.
+#[test]
+#[ignore = "needs Xvfb and a font"]
+fn ricomctl_examples_run_and_follow_their_schema() {
+    let s = Server::start("examples");
+    let _ricom = s.ricom();
+    let id = s.show((100, 100), (300, 300), GREEN, false);
+    s.wait_for_pixel((250, 250), GREEN);
+    let (_, schema) = s.ricomctl(&["schema"]);
+    let mut commands = schema["commands"].as_array().expect("a list").clone();
+    // The one that ends ricom goes last.
+    commands.sort_by_key(|c| c["destructive"].as_bool());
+    let font = test_font();
+    for command in &commands {
+        for example in command["examples"].as_array().expect("a list") {
+            let text = example["command"].as_str().expect("a command");
+            // Only the examples with a message quote anything: one argument each.
+            let mut args: Vec<String> = Vec::new();
+            for (i, part) in text.split('"').enumerate() {
+                if i % 2 == 1 { args.push(part.into()) } else { args.extend(part.split_whitespace().map(String::from)) }
+            }
+            for arg in &mut args {
+                match arg.as_str() {
+                    "0x1a00007" => *arg = format!("{id:#x}"),
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" => *arg = font.to_str().expect("UTF-8").into(),
+                    _ => {}
+                }
+            }
+            // `s.ricomctl` adds it.
+            args.retain(|a| a != "--json");
+            let args: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+            let (exit, answer) = s.ricomctl(&args);
+            assert_eq!(exit, example["expected_exit_code"], "{text}: {answer}");
+            if args.contains(&"--format") {
+                let tools = answer.as_array().unwrap_or_else(|| panic!("{text}: {answer}"));
+                assert!(!tools.is_empty() && tools.iter().all(|t| t["name"].is_string() && t["input_schema"].is_object()));
+                continue;
+            }
+            let fields = args.iter().position(|a| *a == "--fields").map(|at| args[at + 1]);
+            let kind = match fields {
+                Some(_) => "fields_output_schema",
+                None if args.contains(&"--dry-run") => "dry_run_output_schema",
+                None => "output_schema",
+            };
+            let mut want = command[kind].clone();
+            assert!(want.is_object(), "{text}: no {kind}");
+            if let Some(fields) = fields {
+                let data = &answer["data"];
+                let records = data.as_array().map_or_else(|| vec![data], |list| list.iter().collect());
+                for record in records {
+                    let mut keys: Vec<_> = record.as_object().expect("a record").keys().map(String::as_str).collect();
+                    let mut named: Vec<_> = fields.split(',').collect();
+                    named.sort_unstable();
+                    keys.sort_unstable();
+                    assert_eq!(keys, named, "{text}");
+                }
+            }
+            want["$defs"] = schema["$defs"].clone();
+            if let Err(e) = jsonschema::validate(&want, &answer) {
+                panic!("{text}: {e}: {answer}");
+            }
+        }
     }
 }
 

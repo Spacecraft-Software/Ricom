@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// A directory of its own for each test.
+/// A directory of its own for each test, and for each run of it.
 fn dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the test directory");
@@ -191,13 +191,22 @@ fn a_reader_that_stops_is_no_failure() {
 
 #[test]
 fn help_and_version_go_to_stdout() {
-    for (args, want) in [(&["--help"][..], "Usage:"), (&["window", "--help"], "animate"), (&["--version"], "ricomctl 0.")] {
+    let maintainer = "Maintained by Mohamed Hammad";
+    for (args, want) in [
+        (&["--help"][..], "Usage:"),
+        (&["window", "--help"], "animate"),
+        (&["window", "list", "--help"], "Examples:\n  ricomctl window list "),
+        (&["--version"], "ricomctl 0."),
+    ] {
         let out = run(args);
         let text = String::from_utf8(out.stdout).expect("UTF-8");
         assert!(out.status.success() && out.stderr.is_empty() && text.contains(want), "{args:?}: {text}");
+        assert!(text.contains(maintainer), "{args:?}: {text}");
         assert!(!text.contains('\x1b'), "no color in a pipe");
         assert!(!text.contains("unredir"), "old words stay out of the help");
     }
+    let version: Value = serde_json::from_slice(&run(&["--version", "--json"]).stdout).expect("JSON");
+    assert!(version["metadata"]["maintainer"].is_string() && version["metadata"]["website"].is_string());
 }
 
 #[test]
@@ -263,6 +272,37 @@ fn quit_needs_a_yes() {
         assert!(run(&[&quit[..], &[flag]].concat()).status.success(), "{flag}");
         assert!(requests.recv().expect("a request").contains("\"quit\""));
     }
+}
+
+#[test]
+fn describe_and_schema_need_no_ricom() {
+    let describe = |env: &[(&str, &str)]| {
+        let out = ricomctl(&["describe"]).envs(env.iter().copied()).output().expect("run ricomctl");
+        assert!(out.status.success() && out.stderr.is_empty());
+        serde_json::from_slice::<Value>(&out.stdout).expect("JSON")
+    };
+    let brief = describe(&[]);
+    assert_eq!(brief["detected"], json!({ "agent": false, "format": "json", "color": false, "interactive": false }));
+    assert_eq!(describe(&[("AI_AGENT", "claude-code_2-1-218_agent")])["detected"]["agent"], true);
+    let yaml = run(&["describe", "--format", "yaml"]).stdout;
+    assert!(String::from_utf8(yaml).expect("UTF-8").contains("  \"format\": \"yaml\"\n"));
+    let commands = brief["commands"].as_array().expect("a list");
+    assert!(commands.iter().any(|c| c["name"] == "ricomctl compositor quit" && c["destructive"] == true));
+    assert!(!brief.to_string().contains("unredir"), "old words must not show");
+
+    // The whole document, with no envelope around it.
+    let out = run(&["schema", "window", "list"]);
+    let schema: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(schema["command"], "ricomctl window list");
+    assert!(run(&["schema", "--format", "yaml"]).stdout.starts_with(b"\"$schema\": \"https://"));
+    for args in [&["schema", "--format", "csv"][..], &["describe", "--fields", "x"], &["effects", "--format", "mcp"]] {
+        assert_eq!(error(&run(args), 2)["code"], "INVALID_ARGUMENT");
+    }
+    // What a failure prints is described there as well.
+    let failure: Value = serde_json::from_slice(&run(&["window", "list"]).stderr).expect("JSON");
+    let mut definition = schema["$defs"]["error"].clone();
+    definition["$defs"] = schema["$defs"].clone();
+    jsonschema::validate(&definition, &failure).expect("the error follows its schema");
 }
 
 /// Run at a terminal and return what it shows.

@@ -82,6 +82,8 @@ reuse lint
   request gets back: after an update, the running compositor is the old one until the next login.
 - `ricomctl` prints only data on stdout. Its field names (`record.rs`), exit codes and error codes
   (`error.rs`) are an interface that scripts use: add to them, never rename one.
+- Every command has an entry in `spec.rs`, which feeds help, `schema` and `describe`. A new value
+  needs its type and bounds in `schema::value_schema`. The tests run every example in `spec.rs`.
 - A command that changes something needs a plan in `plan.rs`, which says whether it can be repeated
   safely. Put the bound of a new value in `limits.rs`, or in `proto` if ricom checks it too.
 - The old command words are hidden shortcuts. Output, hints and errors name the new ones.
@@ -99,7 +101,10 @@ reuse lint
 
 Against The Steelbore Standard and the CLI Standard; ricom makes no conformance claim yet.
 
-- `ricomctl` has no `schema` or `describe` yet.
+- `ricomctl` has no MCP server, by decision: `schema --format mcp` gives the tool definitions.
+- `SKILL.md` is missing.
+- `schema` prints the CLI Standard's shape by default. The agentic layer asks for Anthropic's; that
+  is `--format anthropic`.
 - `ricomctl` has no `--format explore`, by decision: a handful of windows needs no browser.
 - `ricomctl` colors its tags with the terminal's own colors, which follow the terminal's theme,
   not with a registered palette (§11).
